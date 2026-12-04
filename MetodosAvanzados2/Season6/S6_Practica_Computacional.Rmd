@@ -1,0 +1,973 @@
+---
+title: "Sesión 6 · Regresión comparada y regularización"
+subtitle: "Métodos Estadísticos Avanzados II | Práctica computacional"
+author: "Universidad de La Sabana"
+lang: es
+output:
+  html_document:
+    theme: flatly
+    toc: true
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+    number_sections: true
+    highlight: tango
+    code_folding: show
+    mathjax: default
+    self_contained: true
+---
+
+<style>
+body {background:#f7fafc;color:#172f43;font-family:system-ui,"Segoe UI",Arial,sans-serif;font-size:16px;line-height:1.72;}
+.main-container {max-width:1160px!important;}
+h1,h2,h3,h4 {color:#123b55;font-weight:700;}
+h1.title {font-size:2.35em;line-height:1.15;margin-top:30px;}
+h1:not(.title){border-bottom:3px solid #168a91;padding-bottom:8px;margin-top:44px;}
+h2{border-bottom:1px solid #d2e4ea;padding-bottom:6px;margin-top:32px;}
+blockquote{border-left:5px solid #168a91;background:#e8f6f5;padding:13px 18px;color:#183b46;}
+pre,pre:not([class]){background:#f0f7f8!important;color:#183145!important;border:1px solid #c7dce1;border-left:5px solid #168a91;border-radius:8px;padding:12px!important;white-space:pre-wrap!important;overflow-wrap:anywhere;}
+pre code,pre:not([class]) code{color:inherit!important;background:transparent!important;}
+pre.sourceCode,div.sourceCode pre,pre.r{background:#eaf1fc!important;color:#142d4b!important;border-left:5px solid #426cb5!important;}
+pre.sourceCode code span,div.sourceCode pre code span{color:inherit;}
+div.sourceCode{background:transparent!important;}
+code:not(pre code){background:#e4f1f2;color:#084e5a;padding:2px 4px;border-radius:3px;}
+table{background:#fff;border-collapse:collapse;margin:14px 0 22px!important;}
+th{background:#dceff0!important;color:#143b48!important;}
+td,th{border:1px solid #d4e3e8!important;padding:8px 11px!important;}
+caption{color:#365766!important;font-weight:600;}
+.figure img,img{max-width:100%;border-radius:5px;}
+.tocify .active{background:#176d79!important;color:white!important;}
+</style>
+
+> **Idea de cierre.** Un mismo modelo lineal admite diferentes procedimientos de estimación. La sesión consolida LS, LAD, M de Huber y NP por rangos, e introduce Ridge como una técnica de regularización utilizada en aprendizaje supervisado. No se requiere haber dominado todas las sesiones anteriores: cada fórmula y cada instrucción importante de R se explican antes de utilizarse.
+
+**Ruta de aprendizaje.** Bloque A: salarios históricos de jugadores de béisbol (`Hitters`), solo predictores numéricos. Bloque B: ventas de sillas infantiles (`Carseats`), exactamente dos predictores numéricos y dos categóricos, con interacción. La base `Carseats` es simulada, no una muestra de ventas observadas. Ambos casos están disponibles en `ISLR2`. El primero amplía los ejemplos originales para mostrar colinealidad y Ridge; el segundo retoma `Carseats` del script original de la sesión 6.
+
+**Modo de trabajo:** 1) leer la pregunta; 2) identificar las variables; 3) leer la ecuación; 4) ejecutar el bloque con Run o compilar con Knit → Knit to HTML; 5) explicar la salida con palabras propias. Las tablas y los comentarios numéricos se generan a partir de tus resultados, no son valores inventados.
+
+# Preparación y repaso
+
+## Preparar RStudio
+
+Ejecutar una sola vez en la consola, antes de abrir Knit, los comandos de instalación que falten. El cuaderno no instala paquetes automáticamente y no descarga datos externos durante la práctica.
+
+```r
+install.packages(c("rmarkdown", "knitr", "ISLR2", "MASS", "quantreg", "Rfit"),
+                 repos = "https://cloud.r-project.org")
+```
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo=TRUE, message=FALSE, warning=TRUE,
+                      comment="## ", fig.align="center", fig.width=9,
+                      fig.height=5.1, dpi=130)
+options(width=100, scipen=5, contrasts=c("contr.treatment", "contr.poly"))
+```
+
+```{r paquetes}
+# c() reúne los nombres en un vector; requireNamespace() comprueba disponibilidad.
+paquetes <- c("ISLR2", "MASS", "quantreg", "Rfit", "knitr")
+faltan <- paquetes[!vapply(paquetes, requireNamespace, logical(1), quietly=TRUE)]
+# stop() detiene Knit con un mensaje útil si falta algún paquete.
+if (length(faltan) > 0) stop("Instala antes de Knit: ", paste(faltan, collapse=", "))
+# Usaremos paquete::funcion() para evitar confundir funciones con igual nombre.
+versiones <- vapply(paquetes, function(p) as.character(utils::packageVersion(p)), character(1))
+knitr::kable(data.frame(Paquete=paquetes, Version=unname(versiones)))
+```
+
+**Lectura:** la tabla registra las versiones para reproducir el cálculo. Un aviso de convergencia no debe ocultarse; si aparece, revisa el ajuste antes de interpretar sus coeficientes.
+
+### Sintaxis mínima para seguir la práctica
+
+| R | Significado | Ejemplo |
+|:--|:--|:--|
+| `<-`, `$`, `[]` | Asignar, extraer columna, seleccionar | `x <- datos$Price`; `datos[1:5, ]` |
+| `c()`, `data.frame()`, `list()` | Vector, tabla, colección de objetos | `c("LS","LAD")` |
+| `~`, `+`, `*`, `:` | Fórmula, sumar términos, incluir interacción, solo interacción | `Sales ~ Price * ShelveLoc` |
+| `function(x)`, `return()` | Definir una operación reutilizable | `function(x) mean(x)` |
+| `for`, `if`, `seq_len()` | Repetición, condición, índices | `for (i in seq_len(5))` |
+| `apply()`, `sapply()`, `lapply()` | Aplicar por filas/columnas o a objetos | `apply(X,2,sd)` |
+| `matrix()`, `%*%`, `t()` | Matriz, producto matricial, transpuesta | `X %*% beta` |
+| `drop=FALSE`, `as.numeric()` | Conservar dimensiones, convertir a vector | `X[,1,drop=FALSE]` |
+| `::`, `knitr::kable()` | Elegir paquete, mostrar tabla | `MASS::rlm()` |
+
+No necesitas memorizar las funciones auxiliares: su finalidad es repetir exactamente el mismo protocolo en los dos casos. Sí debes entender sus entradas, sus salidas y su ecuación matemática.
+
+## Una ecuación, cinco criterios de estimación
+
+Para una observación $i$, sea $Y_i$ la respuesta y $x_{ij}$ el predictor $j$. El modelo es
+
+$$Y_i=\beta_0+\sum_{j=1}^p\beta_jx_{ij}+\varepsilon_i,\qquad
+\widehat y_i(\boldsymbol\beta)=\beta_0+\sum_{j=1}^p\beta_jx_{ij},\qquad e_i=y_i-\widehat y_i.$$
+
+En la tabla, $e_i$ depende de los coeficientes que se desean estimar. El intercepto se incluye en los cuatro ajustes clásicos.
+
+| Método | Criterio de estimación | Idea algorítmica |
+|:--|:--|:--|
+| LS | $\min_{\beta_0,\boldsymbol\beta}\sum_i e_i^2$ | QR; proyección de la respuesta sobre las columnas de diseño |
+| LAD | $\min_{\beta_0,\boldsymbol\beta}\sum_i |e_i|$ | Programación lineal (`rq`, tau = 0.5, método `br`) |
+| M de Huber | $\min_{\beta_0,\boldsymbol\beta}\sum_i \rho_k(e_i/s)$ para escala $s$ fija | IRLS; `rlm` estima también la escala robusta |
+| NP | $\min_{\boldsymbol\beta} \sum_i [R_i-(n+1)/2]e_i$ | Minimización de dispersión de Jaeckel; intercepto por mediana |
+| Ridge | $\min_{\alpha,\boldsymbol\gamma}\{n^{-1}\sum_i(y_i-\alpha-\mathbf z_i^\top\boldsymbol\gamma)^2+\lambda\sum_j\gamma_j^2\}$ | Resolver un sistema lineal regularizado; elegir $\lambda$ con validación |
+
+LS aproxima una media condicional lineal y LAD una mediana condicional lineal cuando las respectivas especificaciones son adecuadas. M y NP son estimadores de localización/regresión robustos bajo sus supuestos; no se interpretan automáticamente como la media o la mediana condicional. Para NP, $R_i$ es el rango del residuo, no el rango de $x_i$ ni el rango de $y_i$; con puntuaciones de Wilcoxon el criterio anterior es proporcional al de `Rfit`. El intercepto se recupera mediante $\operatorname{med}_i(y_i-\mathbf x_i^\top\widehat{\boldsymbol\beta})$. El método de Huber reduce el peso de residuos grandes; no garantiza protección contra puntos de alto apalancamiento.
+
+### Recordatorio gráfico y algorítmico
+
+La pérdida de Huber, con $k=1.345$ para el residuo estandarizado $u=e/s$, es
+
+$$\rho_k(u)=\begin{cases}u^2/2,&|u|\le k,\\ k|u|-k^2/2,&|u|>k.\end{cases}$$
+
+En IRLS, $w_i=\min(1,k/|u_i|)$ y $w_i=1$ cuando $u_i=0$. El ajuste ponderado se repite hasta que los residuos (o el criterio de parada) se estabilizan. Para LAD, al introducir $t_i\ge0$ y las restricciones $-t_i\le e_i\le t_i$, se obtiene el problema lineal $\min\sum_i t_i$. Para NP, ordenar residuos cambia la puntuación asociada a cada observación y se optimiza la dispersión; no hay una suma de pérdidas individuales fijas como en LS o LAD.
+
+```{r perdidas, fig.height=4.2}
+# Un vector de valores posibles del residuo estandarizado (no son datos observados).
+u <- seq(-4, 4, length.out=301)
+k <- 1.345
+rho <- ifelse(abs(u)<=k, u^2/2, k*abs(u)-k^2/2)
+peso <- pmin(1, k/pmax(abs(u), .Machine$double.eps))
+# par() configura un panel de dos gráficos; matplot() dibuja varias curvas.
+op <- par(mfrow=c(1,2), mar=c(4,4,3,1), bg="white")
+matplot(u, cbind(u^2/2, abs(u), rho), type="l", lty=1, lwd=3,
+        col=c("#3369AA","#D47A26","#138A85"), xlab="Residuo u", ylab="Pérdida",
+        main="Pérdidas: escala ilustrativa")
+legend("topleft", c("LS (1/2)","LAD","Huber"), col=c("#3369AA","#D47A26","#138A85"),
+       lty=1, lwd=3, bty="n", cex=.85)
+plot(u,peso,type="l",lwd=3,col="#138A85",ylim=c(0,1.05),
+     xlab="Residuo u",ylab="Peso IRLS",main="Huber: pesos")
+abline(v=c(-k,k),lty=2,col="grey50")
+par(op)
+```
+
+**Interpretación:** el costo cuadrático aumenta mucho al alejarse de cero, mientras LAD y Huber crecen linealmente en las colas. En el panel derecho un residuo de magnitud mayor que $k$ recibe menos peso. Ridge no es una curva de pérdida robusta: añade una penalización a los **coeficientes**, conservando el error cuadrático. NP opera con rangos conjuntos y por eso no aparece como otra curva en el gráfico.
+
+## Métricas y diseño de la evaluación
+
+Para $m$ observaciones que no se usaron en el ajuste, se calculan:
+
+$$\operatorname{MAE}=\frac1m\sum_{i=1}^m|e_i|,\qquad
+\operatorname{RMSE}=\sqrt{\frac1m\sum_{i=1}^m e_i^2},\qquad
+\operatorname{Sesgo}=\frac1m\sum_{i=1}^m e_i.$$
+$$R^2_{\text{prueba}}=1-\frac{\sum_i e_i^2}{\sum_i(y_i-\bar y_{\text{prueba}})^2}.$$
+
+MAE y RMSE tienen las unidades de la respuesta; menor es mejor. RMSE da más peso a errores grandes. El sesgo definido aquí es positivo si se subestima, en promedio. Un $R^2$ de prueba negativo significa que la suma de errores cuadrados supera a la de la media observada del propio conjunto de prueba (referencia descriptiva, distinta del predictor desplegable). Como referencia desplegable incluimos el predictor constante $\bar y_{\rm entrenamiento}$, que no utiliza respuestas de prueba. No usamos MAPE, que puede volverse inestable cerca de cero.
+
+**Protocolo:** reservamos aproximadamente 25% como prueba y nunca lo usamos para elegir el modelo ni $\lambda$. En el 75% restante se crean cinco pliegues. Para cada pliegue se ajustan los cinco procedimientos con los otros cuatro; los errores de las observaciones fuera de pliegue se agrupan para obtener un RMSE de validación. Elegimos el $\lambda$ que minimiza ese RMSE dentro de Ridge y, si debemos recomendar un método, usamos también la validación. Reajustamos los cinco métodos con todo el entrenamiento y mostramos **una evaluación final descriptiva** sobre la misma prueba. Diferencias pequeñas de error no prueban superioridad estadística; no se reelige mirando la prueba. El RMSE de validación de Ridge y del método seleccionado puede ser optimista porque sirve para elegir entre candidatos; la prueba reservada es la evaluación independiente de esa elección.
+
+```{r metricas}
+# y = valores observados; p = valores predichos. Restar vectores actúa fila a fila.
+metricas <- function(y, p) {
+  stopifnot(length(y)==length(p), all(is.finite(y)), all(is.finite(p)))
+  e <- y-p
+  c(MAE=mean(abs(e)), RMSE=sqrt(mean(e^2)), Sesgo=mean(e),
+    R2=if (sum((y-mean(y))^2)>0) 1-sum(e^2)/sum((y-mean(y))^2) else NA_real_)
+}
+# Comprobación manual: errores 1, -2, 0 -> MAE 1, RMSE sqrt(5/3).
+print(metricas(c(3,4,5), c(2,6,5)))
+```
+
+**Lee la salida:** el MAE es 1, el RMSE es $\sqrt{5/3}\approx1.291$ y el sesgo $-1/3$ indica ligera sobreestimación promedio. Los tres números describen aspectos distintos; no se sustituye una métrica por otra.
+
+# Ridge: de la regresión a Machine Learning
+
+## Qué se penaliza y por qué se estandariza
+
+Para las columnas explicativas del diseño, calculamos solo con el entrenamiento
+
+$$z_{ij}=\frac{x_{ij}-\bar x_j}{s_j},\quad
+\bar x_j=\frac1n\sum_i x_{ij},\quad s_j^2=\frac{1}{n-1}\sum_i(x_{ij}-\bar x_j)^2.$$
+
+Denotamos por $Z$ la matriz $n\times p$ estandarizada, por $\boldsymbol\gamma$ los coeficientes de esas columnas y por $\alpha$ el intercepto. La función objetivo es
+
+$$J_\lambda(\alpha,\boldsymbol\gamma)=\frac1n\|\mathbf y-\alpha\mathbf1-Z\boldsymbol\gamma\|_2^2+\lambda\|\boldsymbol\gamma\|_2^2,\qquad \lambda\ge0.$$
+
+Como las columnas de $Z$ tienen media cero, $\widehat\alpha=\bar y$. Al derivar respecto de $\boldsymbol\gamma$ e igualar a cero,
+
+$$ (Z^\top Z+n\lambda I_p)\widehat{\boldsymbol\gamma}=Z^\top(\mathbf y-\bar y\mathbf1),\qquad
+\widehat{\boldsymbol\gamma}_\lambda=(Z^\top Z+n\lambda I_p)^{-1}Z^\top(\mathbf y-\bar y\mathbf1).$$
+
+El intercepto **no se penaliza**. El capítulo 8 de Birkes y Dodge emplea un parámetro $k$ en el sistema $Z^\top Z+kI_p$; en nuestra convención de error cuadrático medio, $k=n\lambda$. Usaremos siempre la misma convención. Si $\lambda=0$ y el diseño tiene rango completo, recuperamos LS; si crece, el vector de pendientes se contrae hacia cero, no necesariamente cada componente de forma monótona. Con autovalores $d_j$ de $Z^\top Z$, la contracción en cada dirección principal es $d_j/(d_j+n\lambda)$. Añadir un valor positivo a la diagonal estabiliza las direcciones de baja información.
+
+La penalización introduce sesgo en los coeficientes, pero puede disminuir su varianza y mejorar la predicción fuera de muestra. No promete mejorar en toda base. Elegimos $\lambda$ mediante validación cruzada, no mediante el criterio de entrenamiento (allí LS minimiza el SSE).
+
+Para volver a las unidades originales:
+
+$$\widehat\beta_j=\widehat\gamma_j/s_j,\qquad
+\widehat\beta_0=\bar y-\sum_j\widehat\beta_j\bar x_j.$$
+
+Esta transformación permite comparar Ridge con LS, LAD, Huber y NP en una tabla común. En el caso mixto estandarizaremos también las columnas indicadoras y las de interacción; esto define una penalización concreta que puede depender de la codificación de los factores. La referencia se fija antes de todo ajuste; cambiarla no garantiza el mismo Ridge, a diferencia de los modelos clásicos sin penalización.
+
+## Implementación transparente en R
+
+`model.matrix()` convierte una fórmula en matriz numérica; la columna `(Intercept)` es un vector de unos. Con `delete.response(terms(...))` construimos una matriz para datos nuevos sin exigir que incluyan la respuesta. En este cuaderno los factores conservan niveles predefinidos y contraste de tratamiento. `crossprod(Z)` calcula $Z^\top Z$, `crossprod(Z,y)` calcula $Z^\top y$. `solve(A,b)` resuelve $A\gamma=b$ sin calcular explícitamente $A^{-1}$.
+
+```{r funciones-ridge}
+# Construye exactamente las columnas de la fórmula, incluso dummies e interacciones.
+diseno <- function(formula, datos) {
+  stats::model.matrix(stats::delete.response(stats::terms(formula)), data=datos)
+}
+# Extrae la respuesta del model.frame; la fórmula de la práctica incluye intercepto.
+respuesta <- function(formula, datos) {
+  stats::model.response(stats::model.frame(formula, data=datos))
+}
+
+ajustar_ridge <- function(formula, datos, lambda) {
+  # 1. Matriz con intercepto, y luego solo columnas explicativas.
+  X <- diseno(formula, datos)
+  y <- respuesta(formula, datos)
+  stopifnot("(Intercept)" %in% colnames(X), is.finite(lambda), lambda>=0)
+  V <- X[, colnames(X)!="(Intercept)", drop=FALSE]
+  # 2. Calcular medias y desviaciones exclusivamente en estos datos de ajuste.
+  mu <- colMeans(V)
+  s <- apply(V, 2, sd)
+  if (any(!is.finite(s) | s<=0)) stop("Hay una columna constante en el ajuste.")
+  Z <- scale(V, center=mu, scale=s)
+  yc <- y-mean(y)
+  # 3. Para lambda=0, QR recupera LS sin invertir ecuaciones normales.
+  #    Para lambda>0, resolver el sistema regularizado.
+  if (lambda==0) {
+    gamma <- as.numeric(qr.solve(Z,yc))
+  } else {
+    A <- crossprod(Z)+nrow(Z)*lambda*diag(ncol(Z))
+    gamma <- as.numeric(solve(A,crossprod(Z,yc)))
+  }
+  names(gamma) <- colnames(V)
+  # 4. Transformar a las unidades del modelo original y añadir el intercepto.
+  beta <- gamma/s
+  b0 <- mean(y)-sum(mu*beta)
+  b <- c("(Intercept)"=b0, beta)
+  # 5. Una lista conserva lo necesario para interpretar y diagnosticar.
+  list(coef=b, gamma=gamma, lambda=lambda, medias=mu, escalas=s,
+       kappa_original=kappa(crossprod(Z), exact=TRUE),
+       kappa_ridge=kappa(crossprod(Z)+nrow(Z)*lambda*diag(ncol(Z)), exact=TRUE))
+}
+# La predicción es X beta; alinear nombres evita errores de orden de las columnas.
+predecir <- function(formula, datos, beta) {
+  X <- diseno(formula, datos)
+  stopifnot(!anyDuplicated(names(beta)), setequal(colnames(X),names(beta)),
+            all(is.finite(beta)))
+  as.numeric(X %*% beta[colnames(X)])
+}
+```
+
+**Qué debes entender:** `scale()` recibe medias y escalas ya calculadas; `diag(p)` crea una identidad de dimensión $p$; `as.numeric()` convierte la matriz de una columna en vector; `list()` devuelve varios objetos relacionados. El cálculo de Ridge usa R base y hace visible la matemática sin exigir una instalación adicional de ML. En `glmnet`, Ridge corresponde a `alpha=0` (su convención interna de penalización no es necesariamente idéntica).
+
+## Prueba pequeña de consistencia
+
+```{r ridge-verificacion}
+# Ejemplo construido únicamente para comprobar el algoritmo; no es evidencia empírica.
+mini <- data.frame(x=c(0,1,2,3,4), y=c(2,4,5,8,9))
+b_ls <- coef(lm(y~x,data=mini))
+r0 <- ajustar_ridge(y~x,mini,0)
+r1 <- ajustar_ridge(y~x,mini,1)
+knitr::kable(cbind(LS=b_ls, Ridge_0=r0$coef, Ridge_1=r1$coef), digits=4)
+stopifnot(max(abs(r0$coef-b_ls))<1e-8)
+```
+
+**Lectura:** las dos primeras columnas deben coincidir salvo redondeo; con $\lambda=1$ la pendiente disminuye en magnitud para este ejemplo unidimensional. En los dos casos reales/computacionales de abajo repetiremos la comprobación $\lambda=0$.
+
+# Funciones comunes para comparar los cinco métodos
+
+## Ajuste, validación y predicción
+
+Estas funciones se ejecutan una vez y se reutilizan. En vez de escribir cinco fórmulas distintas, una misma fórmula llega como argumento a las funciones. `coef()` de LS, LAD y Huber extrae estimaciones; `rfit` guarda las suyas en `$coefficients`. Se verifica que corresponden a las columnas de diseño. Usamos el producto $X\widehat\beta$ también para NP, por lo que no dependemos de un método `predict.rfit()`.
+
+```{r funciones-ajuste}
+ajustar_cuatro <- function(formula, datos) {
+  X <- diseno(formula,datos)
+  if (qr(X)$rank<ncol(X)) stop("Diseño sin rango completo; revisa las columnas.")
+  mods <- list(
+    LS=stats::lm(formula, data=datos),
+    LAD=quantreg::rq(formula, data=datos, tau=0.5, method="br"),
+    M=MASS::rlm(formula, data=datos, method="M", psi=MASS::psi.huber,
+                scale.est="MAD", maxit=200),
+    NP=Rfit::rfit(formula, data=datos, scores=Rfit::wscores, symmetric=FALSE)
+  )
+  if (!isTRUE(mods$M$converged)) warning("M de Huber no convergió; revisar el ajuste.")
+  mods
+}
+coef_cuatro <- function(mods, formula, datos) {
+  # lapply recorrería los modelos; aquí extraemos explícitamente para enseñar las clases.
+  L <- list(LS=coef(mods$LS), LAD=coef(mods$LAD), M=coef(mods$M), NP=mods$NP$coefficients)
+  nm <- colnames(diseno(formula,datos))
+  # vapply() comprueba que cada extracción tiene exactamente la longitud esperada.
+  B <- vapply(L, function(b) {
+    if (is.null(names(b)) || !setequal(names(b),nm)) stop("Coeficientes y diseño no coinciden.")
+    as.numeric(b[nm])
+  }, numeric(length(nm)))
+  rownames(B) <- nm
+  B
+}
+# Devuelve la matriz de predicciones: filas = observaciones, columnas = métodos.
+pred_matriz <- function(formula,datos,B) {
+  X <- diseno(formula,datos)
+  stopifnot(setequal(colnames(X),rownames(B)),all(is.finite(B)))
+  X %*% B[colnames(X),,drop=FALSE]
+}
+# Separa de forma reproducible las filas sin reemplazo. Los índices son posiciones.
+partir <- function(datos,semilla=2026) {
+  set.seed(semilla)
+  ind <- sample(seq_len(nrow(datos)),size=floor(.75*nrow(datos)))
+  list(train=datos[ind,,drop=FALSE], test=datos[-ind,,drop=FALSE])
+}
+```
+
+### Validación cruzada paso a paso
+
+Para $K=5$, definimos grupos de índices $F_1,\ldots,F_5$ de tamaños aproximadamente iguales. Para un valor $\lambda$,
+
+$$\operatorname{CV}(\lambda)=\sqrt{\frac{1}{n_{\rm train}}\sum_{h=1}^{5}\sum_{i\in F_h}(y_i-\widehat y_i^{(-h)}(\lambda))^2}.$$
+
+Cada predicción $\widehat y_i^{(-h)}$ proviene de un ajuste que no vio esa fila. Si se estandarizara toda la base antes de dividirla se produciría fuga de información. Aquí las medias y escalas se calculan dentro de `ajustar_ridge()` para cada pliegue. El mismo esquema genera las predicciones de LS, LAD, M y NP.
+
+```{r funciones-cv}
+# Incluimos lambda=0 como control LS y una malla de penalizaciones positivas.
+lambdas <- c(0,10^seq(-4,2,length.out=49))
+validar <- function(formula,train,lambdas,semilla=610) {
+  set.seed(semilla)
+  n <- nrow(train)
+  # rep() repite 1,...,5; sample() permuta las etiquetas para formar pliegues.
+  fold <- sample(rep(1:5,length.out=n))
+  y <- respuesta(formula,train)
+  P4 <- matrix(NA_real_,nrow=n,ncol=4,dimnames=list(NULL,c("LS","LAD","M","NP")))
+  PR <- matrix(NA_real_,nrow=n,ncol=length(lambdas))
+  for (h in 1:5) {
+    # == es comparación; ! invierte TRUE/FALSE; las filas evaluadas se excluyen.
+    es_valid <- fold==h
+    tr <- train[!es_valid,,drop=FALSE]
+    va <- train[es_valid,,drop=FALSE]
+    mods <- ajustar_cuatro(formula,tr)
+    B4 <- coef_cuatro(mods,formula,tr)
+    P4[es_valid,] <- pred_matriz(formula,va,B4)
+    for (j in seq_along(lambdas)) {
+      r <- ajustar_ridge(formula,tr,lambdas[j])
+      PR[es_valid,j] <- predecir(formula,va,r$coef)
+    }
+  }
+  stopifnot(all(is.finite(P4)),all(is.finite(PR)))
+  # apply(...,2,...) aplica la función a cada columna: un RMSE por método/lambda.
+  rmse4 <- apply(P4,2,function(p) sqrt(mean((y-p)^2)))
+  rmseR <- apply(PR,2,function(p) sqrt(mean((y-p)^2)))
+  j <- which.min(rmseR)
+  # En caso de empate exacto, which.min elige la primera posición (malla ordenada).
+  oof <- cbind(P4,Ridge=PR[,j])
+  tab <- t(apply(oof,2,function(p) metricas(y,p)))
+  list(lambda=lambdas[j], curva=data.frame(lambda=lambdas, RMSE=rmseR),
+       pliegues=fold, rmse=c(rmse4,Ridge=rmseR[j]), tabla=tab, pred=oof,
+       seleccionado=names(c(rmse4,Ridge=rmseR[j]))[which.min(c(rmse4,Ridge=rmseR[j]))])
+}
+
+# Reajustar con TODO el entrenamiento; solo después evaluar prueba.
+comparar <- function(formula,train,test,cv) {
+  mods <- ajustar_cuatro(formula,train)
+  B4 <- coef_cuatro(mods,formula,train)
+  ridge <- ajustar_ridge(formula,train,cv$lambda)
+  B <- cbind(B4,Ridge=ridge$coef[rownames(B4)])
+  # Verificación matemática: Ridge(0) coincide con LS si hay rango completo.
+  r0 <- ajustar_ridge(formula,train,0)
+  stopifnot(max(abs(r0$coef[rownames(B)]-B[,"LS"]))<1e-5)
+  Ytr <- respuesta(formula,train); Yte <- respuesta(formula,test)
+  Ptr <- pred_matriz(formula,train,B); Pte <- pred_matriz(formula,test,B)
+  # Baseline constante estimado SOLO con entrenamiento.
+  Pte <- cbind(Pte,Media_train=rep(mean(Ytr),length(Yte)))
+  Ptr <- cbind(Ptr,Media_train=rep(mean(Ytr),length(Ytr)))
+  Ttr <- t(apply(Ptr,2,function(p) metricas(Ytr,p)))
+  Tte <- t(apply(Pte,2,function(p) metricas(Yte,p)))
+  list(modelos=mods,ridge=ridge,B=B,Ptr=Ptr,Pte=Pte,
+       Ytr=Ytr,Yte=Yte,train=Ttr,test=Tte,cv=cv)
+}
+```
+
+**Cómo leer las funciones:** `fold==h` selecciona las observaciones del pliegue h, `!es_valid` las excluye del entrenamiento, `P4[es_valid,] <- ...` devuelve las predicciones a su posición original. `which.min()` retorna el índice del menor error y `names()` el nombre del método. El resultado de `comparar()` es una lista; `res$test` es una matriz de métricas, no una base de datos nueva. Una advertencia de NP o M exige comprobar estabilidad; las comparaciones son condicionales a que todos los ajustes se hayan realizado adecuadamente.
+
+## Utilidades para interpretar las salidas
+
+```{r funciones-graficas}
+colores <- c(LS="#386CB0", LAD="#D88327", M="#178B86", NP="#7857A5", Ridge="#BC4C69")
+metodos <- names(colores)
+
+# La tabla de validación se ordena por RMSE; en la prueba mantenemos el orden de métodos.
+mostrar_eval <- function(res,unidad) {
+  cat("\n\n**Selección previa por RMSE de validación:**",res$cv$seleccionado,"\n\n")
+  cat("Lambda elegido para Ridge:",format(res$cv$lambda,digits=4),"\n\n")
+  print(knitr::kable(res$cv$tabla[order(res$cv$tabla[,"RMSE"]),,drop=FALSE],digits=3,
+                     caption=paste("Validación cruzada (OOF); errores en",unidad)))
+  cat("\n\n")
+  tabla <- cbind(RMSE_train=res$train[,"RMSE"],res$test)
+  print(knitr::kable(tabla,digits=3,caption="Ajuste interno y evaluación en prueba reservada"))
+  cat("\n\n")
+  m <- res$cv$seleccionado
+  # Los textos se adaptan a resultados reales de la ejecución.
+  cat("El método elegido ANTES de ver la prueba,",m,", obtiene MAE =",
+      round(res$test[m,"MAE"],3),"y RMSE =",round(res$test[m,"RMSE"],3),unidad,".\n\n")
+  cat("Su sesgo residual es",round(res$test[m,"Sesgo"],3),unidad,
+      if (res$test[m,"Sesgo"]>0) ": subestima en promedio.\n\n" else if (res$test[m,"Sesgo"]<0) ": sobreestima en promedio.\n\n" else ": promedio residual cero.\n\n")
+  cat("Diferencia de RMSE frente a la media de entrenamiento (positiva = mejora):",
+      round(res$test["Media_train","RMSE"]-res$test[m,"RMSE"],3),unidad,".\n\n")
+  minpr <- rownames(res$test)[which.min(res$test[,"RMSE"])]
+  cat("Menor RMSE observado en prueba:",minpr,
+      "(descriptivo; NO modifica la elección por validación).\n\n")
+}
+plot_eval <- function(res,unidad) {
+  op <- par(mfrow=c(1,2),mar=c(5,4.7,3,1),bg="white")
+  # Cada barra de un método muestra un error calculado sobre las mismas filas.
+  barplot(t(res$test[metodos,c("MAE","RMSE")]),beside=TRUE,
+          col=c("#168A91","#456DB2"),border=NA,ylab=unidad,main="Errores en prueba")
+  legend("topright",c("MAE","RMSE"),fill=c("#168A91","#456DB2"),bty="n",cex=.8)
+  # Scatter de predicciones del método seleccionado con diagonal de identidad.
+  m <- res$cv$seleccionado; p <- res$Pte[,m]; lim <- range(c(res$Yte,p))
+  plot(res$Yte,p,pch=19,col=grDevices::adjustcolor(colores[m],alpha.f=.65),
+       xlim=lim,ylim=lim,asp=1,xlab="Observado",ylab="Predicho",main=paste("Prueba:",m))
+  abline(0,1,lty=2,col="grey40",lwd=2)
+  par(op)
+}
+plot_residuos <- function(res) {
+  op <- par(mfrow=c(2,3),mar=c(4,4,2.4,1),bg="white")
+  E <- res$Yte-res$Pte[,metodos,drop=FALSE]
+  ly <- range(E); lx <- range(res$Pte[,metodos,drop=FALSE])
+  for (m in metodos) {
+    plot(res$Pte[,m],E[,m],pch=19,col=adjustcolor(colores[m],alpha.f=.65),
+         xlim=lx,ylim=ly,xlab="Predicho",ylab="Residuo",main=m)
+    abline(h=0,lty=2,col="grey45")
+  }
+  plot.new(); text(.05,.8,"Misma escala y mismas filas",adj=0,col="#176D79",cex=1.05)
+  text(.05,.5,"Arriba de 0: subestimación\nAbajo de 0: sobreestimación",adj=0,cex=.85)
+  par(op)
+}
+plot_ridge <- function(formula,train,cv) {
+  # Curva de validación y trayectorias sobre el entrenamiento; nunca sobre prueba.
+  positivos <- cv$curva$lambda>0
+  L <- cv$curva$lambda[positivos]
+  G <- sapply(L,function(l) ajustar_ridge(formula,train,l)$gamma)
+  op <- par(mfrow=c(1,2),mar=c(4.5,4.5,3,1),bg="white")
+  plot(L,cv$curva$RMSE[positivos],log="x",type="l",lwd=3,col="#168A91",
+       xlab=expression(lambda),ylab="RMSE de validación",main="Elegir penalización")
+  abline(h=cv$curva$RMSE[1],lty=2,col="grey45")
+  if (cv$lambda>0) abline(v=cv$lambda,lty=2,col="#BC4C69",lwd=2)
+  matplot(L,t(G),log="x",type="l",lty=1,lwd=2,col=hcl.colors(nrow(G),"Dark 3"),
+          xlab=expression(lambda),ylab="Pendiente estandarizada",main="Trayectorias Ridge")
+  abline(h=0,col="grey70",lty=3)
+  if (cv$lambda>0) abline(v=cv$lambda,lty=2,col="#BC4C69")
+  legend("topright",rownames(G),col=hcl.colors(nrow(G),"Dark 3"),lty=1,cex=.59,bty="n")
+  par(op)
+}
+```
+
+**Interpretación del código:** `t()` transpone la tabla para que cada fila sea un método. La diferencia de RMSE respecto a la media se calcula en las mismas unidades de la respuesta. `plot_residuos()` usa escalas iguales en todos los paneles; sin esta precaución los gráficos podrían hacer parecer más robusto un método solo por el cambio de escala. La línea gris horizontal del gráfico de validación corresponde a Ridge con $\lambda=0$; se muestra aparte porque cero no puede dibujarse en escala logarítmica.
+
+# Bloque A · Hitters: regresión con predictores numéricos
+
+## Pregunta y datos
+
+**¿Podemos estimar el salario anual de un jugador a partir de su rendimiento y experiencia?** Los datos históricos de MLB 1986–1987 de `ISLR2::Hitters` tienen 322 filas antes de excluir registros sin salario. `Salary` es el salario anual de 1987 en miles de dólares. Las estadísticas de rendimiento preceden al salario observado. No se extrapolan conclusiones a la economía deportiva actual.
+
+| Variable | Significado |
+|:--|:--|
+| `Salary` ($Y$) | Salario anual, miles de USD |
+| `AtBat`, `Hits`, `Walks` | Turnos al bate, hits y bases por bolas en 1986 |
+| `Years` | Años en grandes ligas |
+| `CAtBat`, `CHits`, `CWalks` | Turnos, hits y bases por bolas acumulados de carrera |
+| `PutOuts` | Outs realizados en 1986 |
+
+El objetivo no es incluir todos los predictores posibles. Elegimos ocho numéricos con relaciones plausibles y posibles dependencias entre medidas de temporada y carrera. Los casos sin `Salary` no pueden contribuir a esta regresión supervisada; trabajar con casos completos limita el alcance a los jugadores con datos disponibles. No se imputan salarios ni se transforman las respuestas para ocultar errores grandes.
+
+```{r hitters-datos}
+data("Hitters",package="ISLR2")
+vars_A <- c("Salary","AtBat","Hits","Walks","Years","CAtBat","CHits","CWalks","PutOuts")
+A0 <- Hitters[,vars_A]
+# is.na() genera una tabla lógica; colSums() cuenta TRUE en cada columna.
+knitr::kable(data.frame(Variable=vars_A,Faltantes=colSums(is.na(A0))))
+A <- na.omit(A0)
+cat("Filas iniciales:",nrow(A0),"; filas completas:",nrow(A),
+    "; excluidas:",nrow(A0)-nrow(A),"\n")
+# La misma semilla reproduce exactamente la partición.
+splitA <- partir(A,semilla=6101)
+trainA <- splitA$train; testA <- splitA$test
+cat("Entrenamiento:",nrow(trainA),"; prueba:",nrow(testA),"\n")
+knitr::kable(head(trainA,6))
+```
+
+**Lectura:** la tabla de faltantes indica qué columnas motivan exclusión; no hay que confundir 322 jugadores iniciales con el tamaño efectivo. Cada fila representa un jugador. En la vista de seis filas, `Salary` y los demás predictores son numéricos. Si las filas eliminadas fueran sistemáticamente diferentes, la inferencia sobre todos los jugadores podría estar sesgada. La exploración detallada se hará solo con entrenamiento.
+
+## Distribuciones, asociación y colinealidad
+
+```{r hitters-explorar}
+print(summary(trainA))
+# Medidas de localización y dispersión del salario de entrenamiento.
+yA <- trainA$Salary
+cat("Media:",round(mean(yA),1),"; mediana:",round(median(yA),1),
+    "; máximo:",max(yA),"miles USD.\n")
+op <- par(mfrow=c(1,2),mar=c(4,4,3,1),bg="white")
+hist(yA,breaks=15,col="#8DCCC9",border="white",main="Salario · entrenamiento",
+     xlab="Miles de USD")
+abline(v=mean(yA),col="#386CB0",lwd=2); abline(v=median(yA),col="#D88327",lwd=2)
+legend("topright",c("Media","Mediana"),col=c("#386CB0","#D88327"),lwd=2,bty="n",cex=.8)
+plot(trainA$CAtBat,trainA$CHits,pch=19,col=adjustcolor("#386CB0",.5),
+     xlab="Turnos acumulados",ylab="Hits acumulados",main="Relación entre predictores")
+par(op)
+```
+
+**Análisis:** comparar media y mediana permite detectar asimetría, no demostrar por sí solo una distribución particular. Si media > mediana, la cola derecha es una hipótesis que debes confrontar con el histograma. Los valores máximos no son necesariamente errores. Una asociación estrecha entre turnos e hits acumulados implica que separar el efecto parcial de cada uno puede ser difícil. No es motivo automático para eliminar ninguno; Ridge busca estabilizar esa separación.
+
+```{r hitters-correlaciones,fig.height=6.5}
+# cor() calcula la correlación de Pearson de las columnas numéricas.
+C <- cor(trainA[,vars_A[-1]])
+print(round(C,2))
+# VIF_j=1/(1-R_j^2), donde R_j^2 proviene de explicar X_j por los demás X.
+vifA <- sapply(vars_A[-1],function(v) {
+  f <- reformulate(setdiff(vars_A[-1],v),response=v)
+  1/(1-summary(lm(f,data=trainA))$r.squared)
+})
+knitr::kable(data.frame(Predictor=names(vifA),VIF=as.numeric(vifA))[order(vifA,decreasing=TRUE),],digits=2)
+# Una visualización de correlaciones con el valor impreso en cada celda.
+op <- par(mar=c(8,8,3,1),bg="white")
+p <- ncol(C); image(seq_len(p),seq_len(p),C,zlim=c(-1,1),axes=FALSE,
+                    xlab="",ylab="",col=colorRampPalette(c("#BF6F45","#F5F8FA","#227F91"))(101))
+axis(1,at=seq_len(p),labels=colnames(C),las=2,cex.axis=.85)
+axis(2,at=seq_len(p),labels=rownames(C),las=2,cex.axis=.85)
+for (i in seq_len(p)) for (j in seq_len(p)) text(i,j,sprintf("%.2f",C[i,j]),cex=.72)
+title("Correlación entre predictores (entrenamiento)")
+par(op)
+```
+
+**Lectura:** una correlación cercana a ±1 revela dependencia lineal bivariada; el VIF estudia si *todos* los demás predictores explican uno. El mayor VIF corresponde a `r names(which.max(vifA))` (`r round(max(vifA),2)`). Valores grandes son una señal de inestabilidad de coeficientes LS, no una prueba universal de que la predicción sea mala. Con variables correlacionadas puede aparecer un signo inesperado en una pendiente parcial aunque la relación marginal sea positiva. No confundas correlación con causalidad.
+
+## Modelo matemático y estimación
+
+Todos los métodos utilizan exactamente la misma forma funcional:
+
+$$\begin{aligned}
+Y_i={}&\beta_0+\beta_1\operatorname{AtBat}_i+\beta_2\operatorname{Hits}_i+\beta_3\operatorname{Walks}_i+\beta_4\operatorname{Years}_i\\
+&+\beta_5\operatorname{CAtBat}_i+\beta_6\operatorname{CHits}_i+\beta_7\operatorname{CWalks}_i+\beta_8\operatorname{PutOuts}_i+\varepsilon_i.
+\end{aligned}$$
+
+Cada método estima su propia versión de $\beta$. El coeficiente de `Hits` expresa el cambio del funcional de localización modelado (en miles USD) por un hit adicional en 1986, **manteniendo fijas** las otras siete variables. En Ridge se ajusta en columnas estandarizadas y se vuelve a la escala original. El intercepto corresponde al perfil cero y puede carecer de significado empírico.
+
+```{r hitters-formula}
+fA <- Salary ~ AtBat + Hits + Walks + Years + CAtBat + CHits + CWalks + PutOuts
+print(fA)
+# Las dimensiones muestran una columna de unos y ocho predictores.
+XA <- diseno(fA,trainA)
+print(dim(XA))
+knitr::kable(head(XA,4))
+```
+
+**Qué hace R:** `~` separa respuesta de términos explicativos, `+` agrega términos (no ejecuta una suma de datos). La fórmula no estima nada por sí sola. `model.matrix()` construye la matriz de diseño. La dimensión esperada es número de filas de entrenamiento por 9; la primera columna de unos corresponde a $\beta_0$.
+
+```{r hitters-validacion}
+# Este bloque ejecuta cinco pliegues, cuatro estimadores clásicos y 50 candidatos Ridge.
+# Ejecuta completo antes de pasar a la prueba. No se debe elegir lambda con testA.
+cvA <- validar(fA,trainA,lambdas,semilla=6102)
+knitr::kable(cvA$tabla[order(cvA$tabla[,"RMSE"]),,drop=FALSE],digits=3)
+cat("Lambda Ridge:",cvA$lambda,"; método elegido:",cvA$seleccionado,"\n")
+```
+
+**Interpretación:** MAE y RMSE son errores fuera de pliegue en miles de dólares. La selección acordada es por RMSE; si otro método tiene MAE menor puede resultar más atractivo para otro objetivo, pero no se cambia el criterio a posteriori. El valor de $\lambda$ elegido es específico de los predictores, unidades, malla y pliegues. Si resulta cero, la regularización no ofreció una mejora en esta malla, y eso es una conclusión válida.
+
+```{r hitters-ridge-curvas,fig.height=4.8}
+plot_ridge(fA,trainA,cvA)
+```
+
+**Análisis:** la curva izquierda compara penalizaciones positivas con LS ($\lambda=0$, línea horizontal discontinua). Una penalización demasiado grande puede producir subajuste: las pendientes casi desaparecen. En el panel derecho cada color sigue una pendiente en unidades estandarizadas, por lo que magnitudes se pueden comparar en ese espacio. Se espera contracción global cuando crece $\lambda$; alguna pendiente puede cruzar cero o aumentar temporalmente. La forma de la curva, no un supuesto beneficio de Ridge, determina su uso.
+
+```{r hitters-ajustes}
+resA <- comparar(fA,trainA,testA,cvA)
+knitr::kable(resA$B,digits=4,caption="Coeficientes en unidades originales; todos los métodos")
+# Escalar por la desviación de cada predictor facilita comparar magnitudes de pendientes.
+# No escalamos la respuesta: el cambio sigue medido en miles USD.
+sA <- apply(XA[,-1,drop=FALSE],2,sd)
+BstdA <- sweep(resA$B[-1,,drop=FALSE],1,sA,"*")
+knitr::kable(BstdA,digits=2,caption="Cambio modelado por 1 DE del predictor (entrenamiento)")
+cat("Número de condición Z'Z:",round(resA$ridge$kappa_original,2),
+    "; después de penalización:",round(resA$ridge$kappa_ridge,2),"\n")
+cat("Norma L2 pendientes estandarizadas LS:",round(sqrt(sum(BstdA[,"LS"]^2)),2),
+    "; Ridge:",round(sqrt(sum(BstdA[,"Ridge"]^2)),2),"\n")
+```
+
+**Interpretación detallada:** cada columna estima los mismos términos, y cada fila tiene unidades propias. No se puede decidir cuál predictor es "más importante" comparando pendientes en escalas distintas. La segunda tabla muestra efectos por una desviación estándar, no pruebas de significancia ni efectos causales. Para `Hits`, el coeficiente LS es `r round(resA$B["Hits","LS"],4)` y el LAD es `r round(resA$B["Hits","LAD"],4)` miles USD por hit adicional, manteniendo fijas las otras variables. El signo de una asociación parcial puede diferir del marginal por colinealidad y por la pérdida usada. El número de condición cuantifica la sensibilidad del sistema; su reducción con penalización positiva favorece estabilidad numérica, no garantiza mejor RMSE. Compara las normas: Ridge no debe aumentar la norma global de pendientes estandarizadas respecto a LS, salvo tolerancia numérica. Si $\lambda=0$, ambas coinciden.
+
+## Inferencia: leer las cuatro salidas con criterio
+
+```{r hitters-ls-summary}
+summary(resA$modelos$LS)
+```
+
+**Cómo leer `summary(lm)`:** `Estimate` es la pendiente estimada; `Std. Error` mide incertidumbre bajo el modelo clásico; `t value` es estimate/error estándar; `Pr(>|t|)` contrasta $H_0:\beta_j=0$ frente a alternativa bilateral. Un intervalo de confianza de 95% usa el cuantil t y el error estándar. No interpreta causalidad, importancia económica o probabilidad de que $H_0$ sea cierta. `Residual standard error` es una estimación de escala residual bajo supuestos; $R^2$ y $R^2$ ajustado son **internos**. El F global contrasta que todas las pendientes sean cero. Los p-valores clásicos dependen de los supuestos de errores independientes, varianza constante y condiciones de aproximación/distribución apropiadas.
+
+```{r hitters-lad-summary}
+# nid usa una aproximación asintótica de cuantiles con una estimación de densidad.
+summary(resA$modelos$LAD,se="nid")
+```
+
+**Lectura LAD:** `tau=0.5` ajusta la mediana condicional bajo especificación apropiada. Los errores estándar y estadísticos no son los de LS; no compares p-valores como si provinieran del mismo estimando. El método `nid` usa aproximaciones asintóticas, y la calidad de inferencia depende de densidad local y supuestos. En una aplicación formal se podrían explorar bootstrap y diagnósticos de cuantiles. Si aparece advertencia de densidad/sparsity, no se interpreta esa inferencia sin revisar.
+
+```{r hitters-huber-summary}
+summary(resA$modelos$M)
+cat("Escala robusta:",round(resA$modelos$M$s,3),"; convergió:",resA$modelos$M$converged,"\n")
+# Seleccionar cinco filas con menor peso, preservando ID de fila.
+orden_w <- head(order(resA$modelos$M$w),5)
+knitr::kable(data.frame(Fila=rownames(trainA)[orden_w],
+    Observado=trainA$Salary[orden_w], Residuo=resA$Ytr[orden_w]-resA$Ptr[orden_w,"M"],
+    Peso=resA$modelos$M$w[orden_w]),digits=3)
+```
+
+**Lectura M:** las pendientes se estiman con pesos adaptativos. `s` es la escala robusta usada y `w` contiene los pesos del último ajuste IRLS. Un peso menor que uno significa que el algoritmo redujo la influencia residual, no que la fila deba eliminarse. `summary(rlm)` muestra estimaciones, errores estándar aproximados y cocientes tipo t; no entrega automáticamente los mismos p-valores exactos de LS. Evita interpretar esos cocientes como pruebas t clásicas sin justificación adicional.
+
+```{r hitters-np-summary}
+summary(resA$modelos$NP)
+```
+
+**Lectura NP:** se estudian las pendientes de la regresión lineal por rangos. La dispersión de Jaeckel utiliza las puntuaciones de Wilcoxon de los residuos y no supone normalidad como requisito de estimación. La inferencia por rangos emplea su propia escala y aproximaciones; requiere condiciones como errores independientes con distribución común y diseño adecuado para los contrastes clásicos. Una pendiente NP no se obtiene ejecutando `lm(rank(y) ~ rank(x))`. No se deben comparar R² o escalas internas de `summary()` entre los métodos como si midieran lo mismo.
+
+**Ridge:** no se presenta una tabla de p-valores LS para sus coeficientes: están regularizados y $\lambda$ se eligió con datos. La prioridad aquí es su capacidad predictiva y estabilidad; la inferencia requiere procedimientos específicos que no abordaremos hoy.
+
+## Evaluación predictiva y diagnóstico
+
+```{r hitters-evaluacion,results='asis'}
+mostrar_eval(resA,"miles de USD")
+```
+
+**Análisis del caso:** si RMSE > MAE de manera notable, puede haber errores grandes en unos pocos jugadores. El RMSE de entrenamiento suele ser menor que el de prueba, pero no necesariamente en cada partición. Si Ridge no supera LS, no concluyas que Ridge "no funciona": quizá la señal y el tamaño de muestra no requieren contracción fuerte. Si LAD o M reduce MAE sin reducir RMSE, puede estar mejorando predicciones típicas mientras los salarios extremos dominan la métrica cuadrática. La media de entrenamiento es el comparador mínimo; un buen modelo debería aportar valor fuera de muestra. Una sola partición no cuantifica la incertidumbre de las diferencias.
+
+```{r hitters-pred-graf,fig.height=4.8}
+plot_eval(resA,"Miles de USD")
+```
+
+**Lectura:** en el gráfico observado–predicho, puntos bajo la diagonal significan subestimación y encima sobreestimación. Busca sistematicidad en salarios altos y dispersión creciente. Si alguna predicción es negativa, debe reconocerse la limitación de la forma lineal, sin recortarla silenciosamente; como extensión podría formularse un modelo logarítmico y evaluar en escala original con cuidado de retransformación.
+
+```{r hitters-residuos,fig.height=6.8}
+plot_residuos(resA)
+```
+
+**Lectura:** cero es la referencia. Una forma de abanico sugiere heterogeneidad de dispersión; curvatura sugiere estructura funcional omitida; los puntos muy alejados revelan errores grandes. Comparamos los mismos límites para todos los métodos. No se exige normalidad de los residuos de prueba para calcular MAE o RMSE; los supuestos de inferencia son una cuestión diferente.
+
+```{r hitters-diagnostico-ls,fig.height=4.5}
+# Solo para LS: gráficos de influencia y normalidad del ajuste en entrenamiento.
+op <- par(mfrow=c(1,2),mar=c(4.5,4.5,3,1),bg="white")
+plot(hatvalues(resA$modelos$LS),rstandard(resA$modelos$LS),pch=19,
+     col=adjustcolor("#386CB0",.6),xlab="Apalancamiento",ylab="Residuo estandarizado",
+     main="Influencia potencial (LS)")
+abline(h=c(-2,0,2),lty=2,col="grey50")
+abline(v=2*ncol(XA)/nrow(XA),lty=3,col="#BC4C69")
+qqnorm(residuals(resA$modelos$LS),pch=19,col=adjustcolor("#386CB0",.6),main="Q-Q de residuos LS")
+qqline(residuals(resA$modelos$LS),col="#D88327",lwd=2)
+par(op)
+```
+
+**Análisis:** la línea vertical $2p_d/n$ (con $p_d$ columnas de diseño) es una heurística de apalancamiento, no una regla de exclusión. Un punto con alto apalancamiento y residuo grande puede cambiar mucho un ajuste. El Q-Q compara cuantiles residuales con la normal: colas desviadas señalan que revisar los intervalos clásicos es razonable. Robustez vertical no equivale a robustez contra apalancamiento.
+
+## Actividad breve: contaminación vertical controlada
+
+Para consolidar LS, LAD, M, NP y Ridge, alteraremos **una sola respuesta de entrenamiento** que esté cerca de la mediana, añadiendo tres desviaciones estándar del salario original de entrenamiento. No alteramos ninguna variable explicativa ni ninguna respuesta de prueba. Mantendremos $\lambda$ previamente seleccionado para aislar la sensibilidad a contaminación; no es una nueva competencia de selección.
+
+```{r hitters-robustez}
+contA <- trainA
+fila <- which.min(abs(contA$Salary-median(contA$Salary)))
+delta <- 3*sd(trainA$Salary)
+contA$Salary[fila] <- contA$Salary[fila]+delta
+mcont <- ajustar_cuatro(fA,contA)
+Bc <- coef_cuatro(mcont,fA,contA)
+rc <- ajustar_ridge(fA,contA,cvA$lambda)
+Bc <- cbind(Bc,Ridge=rc$coef[rownames(Bc)])
+# Cambio en predicciones sobre las MISMAS filas de prueba y misma respuesta original.
+Pc <- pred_matriz(fA,testA,Bc)
+mov <- colMeans(abs(Pc-resA$Pte[,metodos,drop=FALSE]))
+RMSEc <- apply(Pc,2,function(p) sqrt(mean((resA$Yte-p)^2)))
+knitr::kable(cbind(Cambio_medio_pred=mov,RMSE_original=resA$test[metodos,"RMSE"],
+                   RMSE_contaminado=RMSEc),digits=3)
+barplot(mov,col=colores,border=NA,ylab="Cambio absoluto medio (miles USD)",
+        main="Sensibilidad: una respuesta alterada en entrenamiento")
+```
+
+**Análisis:** la primera columna mide cuánto se movieron las predicciones; no mide exactitud. El cambio de RMSE mide el impacto sobre las respuestas originales reservadas. Un método que cambia menos en este experimento no es robusto ante toda contaminación. El Ridge conserva pérdida cuadrática: la penalización de pendientes puede estabilizar colinealidad, pero no limita directamente la influencia de un residuo extremo. Una contaminación de alto apalancamiento en X sería otro experimento.
+
+# Bloque B · Carseats: dos variables numéricas y dos categóricas
+
+## Pregunta de negocio y preparación
+
+**¿Cambia la relación precio–ventas según la calidad del estante, controlando publicidad y zona urbana?** `Carseats` es una base simulada de 400 tiendas distribuida por `ISLR2`. Se retoma el ejemplo del código original reduciendo el número de variables para concentrarnos en interpretación, dummies e interacciones. No representa evidencia causal de mercados reales.
+
+| Variable | Tipo | Significado |
+|:--|:--|:--|
+| `Sales` | Respuesta | Ventas en miles de unidades |
+| `Price` | Numérica | Precio del producto |
+| `Advertising` | Numérica | Presupuesto de publicidad, miles USD |
+| `ShelveLoc` | Categórica (3 niveles) | Bad, Medium, Good (referencia Bad) |
+| `Urban` | Categórica (2 niveles) | No, Yes (referencia No) |
+
+Definimos $P_i=\operatorname{Price}_i-100$, centrando el precio en 100 (constante didáctica, no se estima de toda la muestra). El intercepto corresponderá a precio 100, publicidad 0, estante Bad y zona no urbana. En la práctica, comprueba si ese perfil está dentro del soporte de datos. El centrado no es la estandarización usada por Ridge, que se efectúa aparte dentro de cada pliegue.
+
+```{r carseats-datos}
+data("Carseats",package="ISLR2")
+B0 <- Carseats[,c("Sales","Price","Advertising","ShelveLoc","Urban")]
+print(colSums(is.na(B0)))
+B <- na.omit(B0)
+# factor(...,levels=...) conserva categorías y fija la primera como referencia.
+B$ShelveLoc <- factor(B$ShelveLoc,levels=c("Bad","Medium","Good"))
+B$Urban <- factor(B$Urban,levels=c("No","Yes"))
+stopifnot(!anyNA(B))
+B$Price_c <- B$Price-100
+splitB <- partir(B,semilla=6201); trainB <- splitB$train; testB <- splitB$test
+cat("Filas de entrenamiento:",nrow(trainB),"; de prueba:",nrow(testB),"\n")
+print(table(trainB$ShelveLoc,trainB$Urban))
+knitr::kable(head(trainB,6))
+```
+
+**Lectura:** la tabla de contingencia muestra cuántas filas hay en cada combinación de estante y zona. Un grupo pequeño hace más inciertos los efectos correspondientes; si faltan niveles en algún pliegue, la comprobación de rango del diseño avisará. El cambio de `Price_c` no crea una tercera variable explicativa independiente: es solo otra codificación de `Price`.
+
+```{r carseats-eda,fig.height=4.5}
+# aggregate() agrupa por los factores y calcula la media de la respuesta.
+knitr::kable(aggregate(Sales~ShelveLoc+Urban,data=trainB,FUN=mean),digits=3,
+             caption="Ventas promedio por grupo (sin ajustar)")
+op <- par(mfrow=c(1,2),mar=c(4.5,4,3,1),bg="white")
+boxplot(Sales~ShelveLoc,data=trainB,col=c("#D1E2F0","#A9D8D5","#EBCF9E"),
+        ylab="Ventas (miles)",main="Ventas según estante")
+cs <- c(Bad="#386CB0",Medium="#178B86",Good="#D88327")
+plot(trainB$Price,trainB$Sales,pch=19,col=adjustcolor(cs[as.character(trainB$ShelveLoc)],.55),
+     xlab="Precio",ylab="Ventas (miles)",main="Precio, ventas y estante")
+legend("topright",names(cs),col=cs,pch=19,bty="n",cex=.85)
+par(op)
+```
+
+**Análisis:** las medias por grupos son diferencias marginales, no efectos ajustados. Si las tiendas de estante Good tienen ventas más altas, parte de esa diferencia podría relacionarse con otras variables. El diagrama de dispersión invita a preguntar si las pendientes son distintas entre estantes; la inspección visual no sustituye el contraste de interacción ni una evaluación predictiva.
+
+## Matemáticas de las indicadoras
+
+Definimos tres indicadores:
+
+$$D_{Mi}=\mathbf1\{\mathrm{ShelveLoc}_i=\mathrm{Medium}\},\quad
+D_{Gi}=\mathbf1\{\mathrm{ShelveLoc}_i=\mathrm{Good}\},\quad U_i=\mathbf1\{\mathrm{Urban}_i=\mathrm{Yes}\}.$$
+
+Para `Bad`, $D_M=D_G=0$; para `No`, $U=0$. No se incluye una columna para `Bad` junto al intercepto y las dos restantes, ya que las tres indicadoras sumarían uno y habría dependencia exacta. El modelo aditivo es
+
+$$Y_i=\beta_0+\beta_P P_i+\beta_A A_i+\beta_M D_{Mi}+\beta_G D_{Gi}+\beta_U U_i+\varepsilon_i,$$
+
+con $A_i=\mathrm{Advertising}_i$. En él todas las categorías comparten la pendiente respecto al precio. Con interacción precio × estante, incorporamos dos términos:
+
+$$\boxed{\begin{aligned}Y_i={}&\beta_0+\beta_P P_i+\beta_A A_i+\beta_M D_{Mi}+\beta_G D_{Gi}+\beta_U U_i\\
+ &+\theta_M P_iD_{Mi}+\theta_G P_iD_{Gi}+\varepsilon_i.\end{aligned}}$$
+
+| Estante | Intercepto a precio 100 (A=0, U=0) | Pendiente del precio |
+|:--|:--|:--|
+| Bad | $\beta_0$ | $\beta_P$ |
+| Medium | $\beta_0+\beta_M$ | $\beta_P+\theta_M$ |
+| Good | $\beta_0+\beta_G$ | $\beta_P+\theta_G$ |
+
+A cualquier precio $p$, la diferencia Good − Bad con igual publicidad y zona es $\beta_G+\theta_G(p-100)$. $\beta_G$ es la diferencia **en precio 100**, no una diferencia constante. La zona urbana suma $\beta_U$ para cualquier estante y precio bajo este modelo. La pendiente de publicidad es común $\beta_A$.
+
+```{r carseats-modelmatrix}
+fB0 <- Sales ~ Price_c + Advertising + ShelveLoc + Urban
+# * incluye efectos principales e interacción; se conserva la jerarquía del modelo.
+fB <- Sales ~ Price_c * ShelveLoc + Advertising + Urban
+print(fB)
+# Un ejemplo explícito con igual precio y publicidad, distintos estantes y zonas.
+perfiles <- data.frame(Price_c=c(10,10,10,10), Advertising=rep(5,4),
+  ShelveLoc=factor(c("Bad","Medium","Good","Good"),levels=levels(trainB$ShelveLoc)),
+  Urban=factor(c("No","No","No","Yes"),levels=levels(trainB$Urban)))
+knitr::kable(data.frame(Estante=perfiles$ShelveLoc, Zona=perfiles$Urban,
+    diseno(fB,perfiles), check.names=FALSE),digits=2)
+cat("Columnas aditivo:",ncol(diseno(fB0,trainB)),"; con interacción:",ncol(diseno(fB,trainB)),"\n")
+```
+
+**Lectura paso a paso:** la primera fila tiene `Price_c=10` (precio 110), `Advertising=5`, todas las indicadoras cero. En la fila Medium aparece un 1 para `ShelveLocMedium` y 10 para `Price_c:ShelveLocMedium`; en Good ocurre lo análogo. La fila final activa también `UrbanYes`. Con intercepto, el modelo aditivo tiene seis parámetros y el de interacción ocho. No hay ocho variables originales: hay cuatro predictores, cuyos niveles y productos se expanden a columnas de diseño.
+
+## ¿Es necesaria la interacción? Contraste clásico LS
+
+La hipótesis conjunta es $H_0:\theta_M=\theta_G=0$. En LS, para dos modelos anidados ajustados a las mismas filas, el estadístico es
+
+$$F=\frac{(\mathrm{SSE}_{\text{aditivo}}-\mathrm{SSE}_{\text{interacción}})/2}{\mathrm{SSE}_{\text{interacción}}/(n-8)}.$$
+
+Bajo los supuestos clásicos de independencia, normalidad y homocedasticidad del error con diseño de rango completo, se compara con $F_{2,n-8}$. Esto evalúa evidencia de interacción **en LS**, no en LAD, M, NP o Ridge. Mantendremos el modelo con interacción para los cinco métodos por decisión pedagógica previa, incluso si el contraste no la apoya: así examinamos cómo interpretar sus coeficientes sin selección retrospectiva.
+
+```{r carseats-anova}
+ls_ad <- lm(fB0,data=trainB)
+ls_int <- lm(fB,data=trainB)
+comparacion <- anova(ls_ad,ls_int)
+print(comparacion)
+pint <- comparacion[2,"Pr(>F)"]
+cat("p-valor conjunto:",format.pval(pint,digits=3),"\n")
+```
+
+**Análisis:** si $p<0.05$ hay evidencia contra la restricción de pendientes comunes bajo el modelo clásico; si $p\ge0.05$, no hay evidencia suficiente al nivel elegido, no se demuestra igualdad. En esta ejecución `r if (is.finite(pint) && pint<.05) "se rechaza la hipótesis conjunta al 5% bajo los supuestos de LS" else "no se rechaza la hipótesis conjunta al 5% bajo los supuestos de LS"`. El modelo con interacción nunca tiene SSE de entrenamiento mayor que el aditivo. Esa propiedad no garantiza mejor generalización. Para seleccionar una estructura predictiva, habría que comparar ambas dentro de validación, no según el test final.
+
+## Comparación de métodos con la misma fórmula
+
+```{r carseats-cv}
+cvB <- validar(fB,trainB,lambdas,semilla=6202)
+knitr::kable(cvB$tabla[order(cvB$tabla[,"RMSE"]),,drop=FALSE],digits=3)
+cat("Lambda Ridge:",cvB$lambda,"; método elegido:",cvB$seleccionado,"\n")
+```
+
+**Lectura:** el RMSE de validación ahora está en miles de unidades vendidas, no miles de dólares. No se deben comparar directamente sus magnitudes con las del caso Hitters. Ridge vuelve a elegir su propio $\lambda$ dentro del entrenamiento. Los indicadores se estandarizan también dentro de cada pliegue; no se trasladan las medias/escalas del caso anterior.
+
+```{r carseats-ridge,fig.height=4.8}
+plot_ridge(fB,trainB,cvB)
+```
+
+**Lectura:** las curvas pueden mostrar poca mejora por regularización porque el diseño no es igual al caso Hitters. Las trayectorias están en escala estandarizada, incluso las de los productos precio–categoría. No interpretes la trayectoria de una dummy como el contraste ajustado en unidades originales; para ello usamos las pendientes transformadas de la siguiente tabla.
+
+```{r carseats-coef}
+resB <- comparar(fB,trainB,testB,cvB)
+knitr::kable(resB$B,digits=4,caption="Coeficientes en escala original (Price_c = Price - 100)")
+```
+
+**Interpretación:** en LS, `Advertising` cambia la media condicional estimada en `r round(resB$B["Advertising","LS"],4)` miles de unidades por mil USD adicionales de publicidad, manteniendo constantes precio y categorías. En LAD, su coeficiente `r round(resB$B["Advertising","LAD"],4)` describe un cambio de la mediana condicional bajo la especificación. `UrbanYes` expresa una diferencia ajustada de zona urbana frente a no urbana. La diferencia Good − Bad en precio 100 es `r round(resB$B["ShelveLocGood","LS"],4)` miles de unidades para LS. El signo de una interacción indica cuánto cambia una pendiente respecto al grupo Bad; no es por sí solo la pendiente total del grupo.
+
+```{r carseats-contrastes}
+# Extraer los efectos parciales a partir de los nombres de las filas de B.
+# La interacción se llama Price_c:ShelveLocMedium por la fórmula utilizada.
+BB <- resB$B
+pendientes <- rbind(Bad=BB["Price_c",],
+                    Medium=BB["Price_c",]+BB["Price_c:ShelveLocMedium",],
+                    Good=BB["Price_c",]+BB["Price_c:ShelveLocGood",])
+contrastes <- rbind(Good_menos_Bad_Precio100=BB["ShelveLocGood",],
+    Good_menos_Bad_Precio120=BB["ShelveLocGood",]+20*BB["Price_c:ShelveLocGood",],
+    Urban_Yes_menos_No=BB["UrbanYes",])
+knitr::kable(pendientes,digits=4,caption="Pendiente de precio en cada estante")
+knitr::kable(contrastes,digits=4,caption="Contrastes ajustados por método")
+# Comprobación de la fórmula con diferencias de predicción de perfiles.
+pr0 <- pred_matriz(fB,perfiles,BB)
+stopifnot(max(abs((pr0[4,]-pr0[3,])-BB["UrbanYes",]))<1e-8)
+knitr::kable(cbind(perfiles,pr0),digits=3,caption="Predicciones de cuatro perfiles hipotéticos a precio 110")
+```
+
+**Lectura de las tres tablas:** la primera suma el efecto principal y la interacción. En LS, la pendiente de precio para Good es `r round(pendientes["Good","LS"],4)`, frente a `r round(pendientes["Bad","LS"],4)` en Bad. La diferencia Good − Bad a precio 120 incluye $20\theta_G$; si cambia respecto de precio 100, es precisamente por la interacción. Para leer una pendiente en unidades vendidas, multiplica por 1000: un cambio de $-0.05$ miles por unidad de precio equivale a −50 unidades, a igualdad de las demás variables (ejemplo ilustrativo, no un valor impuesto). La cuarta fila de perfiles difiere de la tercera solo por Urban: la diferencia es `UrbanYes` en cada método, comprobada por `stopifnot()`. No es una estimación del efecto causal de cambiar una tienda de zona.
+
+## Interpretar las interacciones gráficamente
+
+```{r carseats-interacciones,fig.height=7.0}
+# Para evitar extrapolación, usar el intervalo común de precios observado por estante.
+minimos <- tapply(trainB$Price,trainB$ShelveLoc,min)
+maximos <- tapply(trainB$Price,trainB$ShelveLoc,max)
+lo <- max(minimos); hi <- min(maximos)
+stopifnot(lo<hi)
+precios <- seq(lo,hi,length.out=70)
+ad0 <- median(trainB$Advertising)
+# Fijamos publicidad en la mediana de entrenamiento y Urban=No.
+newB <- expand.grid(Price=precios,ShelveLoc=levels(trainB$ShelveLoc),KEEP.OUT.ATTRS=FALSE)
+newB$ShelveLoc <- factor(newB$ShelveLoc,levels=levels(trainB$ShelveLoc))
+newB$Urban <- factor("No",levels=levels(trainB$Urban))
+newB$Advertising <- ad0; newB$Price_c <- newB$Price-100
+predB <- pred_matriz(fB,newB,BB)
+op <- par(mfrow=c(2,3),mar=c(4,4,2.5,1),bg="white")
+for (m in metodos) {
+  plot(NA,xlim=c(lo,hi),ylim=range(predB),xlab="Precio",ylab="Ventas predichas (miles)",main=m)
+  for (g in levels(newB$ShelveLoc)) {
+    idx <- newB$ShelveLoc==g
+    lines(newB$Price[idx],predB[idx,m],col=cs[g],lwd=2.5)
+  }
+}
+plot.new(); legend("center",names(cs),col=cs,lwd=3,bty="n",title="Estante")
+par(op)
+cat("Precio común:",lo,"a",hi,"; publicidad fija:",ad0,"; zona No.\n")
+```
+
+**Análisis:** para cada método, las líneas muestran el valor modelado al variar precio manteniendo publicidad y zona fijas. Líneas paralelas implican pendientes iguales; diferencias de inclinación se deben a $\theta_M,\theta_G$. Una línea que cruza otra no implica cambio causal; verifica el soporte de datos y la incertidumbre. Comparamos cinco paneles con idénticas escalas y rango de precio común, evitando atribuir diferencias al formato. Si los grupos tienen poca superposición en otras variables, incluso estas predicciones deben interpretarse con cautela.
+
+## Inferencia en el modelo mixto
+
+```{r carseats-ls-summary}
+summary(resB$modelos$LS)
+confint(resB$modelos$LS,level=.95)
+```
+
+**Lectura:** la fila `Price_c` contrasta la pendiente en Bad; las filas de interacción contrastan diferencias de pendientes respecto a Bad. El p-valor de `ShelveLocGood` se refiere al contraste Good − Bad en precio 100. Para una hipótesis sobre la pendiente total en Good se debe usar una combinación lineal y su covarianza, no sumar errores estándar ni p-valores. Los intervalos de `confint` corresponden a coeficientes de LS bajo supuestos clásicos.
+
+```{r carseats-intervalo-pendiente}
+# Contraste lineal L'beta de la pendiente de Good en LS.
+b <- coef(resB$modelos$LS); V <- vcov(resB$modelos$LS)
+L <- setNames(rep(0,length(b)),names(b))
+L[c("Price_c","Price_c:ShelveLocGood")] <- 1
+est <- sum(L*b)
+se <- sqrt(as.numeric(t(L)%*%V%*%L))
+tcrit <- qt(.975,df=df.residual(resB$modelos$LS))
+knitr::kable(data.frame(Estimacion=est,EE=se,LI=est-tcrit*se,LSup=est+tcrit*se),digits=4)
+```
+
+**Matemáticas y lectura:** $\widehat\ell=\mathbf L^\top\widehat\beta$, $SE(\widehat\ell)=\sqrt{\mathbf L^\top\widehat{\operatorname{Var}}(\widehat\beta)\mathbf L}$. Si el intervalo no incluye cero, existe evidencia de pendiente no nula para Good bajo los supuestos LS. No concluye que la pendiente difiera de Bad: eso corresponde a $\theta_G$, un contraste distinto. `vcov()` incorpora la covarianza entre ambos coeficientes. Esta técnica conecta R con álgebra matricial e inferencia.
+
+```{r carseats-otros-summary}
+summary(resB$modelos$LAD,se="nid")
+summary(resB$modelos$M)
+summary(resB$modelos$NP)
+cat("Convergencia de M:",resB$modelos$M$converged,"\n")
+```
+
+**Interpretación caso por caso:** en LAD lee cada coeficiente como contraste de la mediana modelada; el coeficiente de interacción es diferencia de pendientes de medianas, no diferencia de medias. En M, observa las magnitudes y errores estándar aproximados y revisa convergencia; un cambio de coeficiente respecto de LS puede indicar sensibilidad residual. En NP interpreta la localización lineal estimada por rangos y los contrastes con su propia inferencia. En todos los casos el significado algebraico de las indicadoras se mantiene; los procedimientos de inferencia no son intercambiables. Para Ridge la penalización modifica los coeficientes; no trasladamos los p-valores ni los intervalos de LS.
+
+## Evaluación y conclusión aplicada
+
+```{r carseats-evaluacion,results='asis'}
+mostrar_eval(resB,"miles de unidades")
+```
+
+**Análisis:** interpreta las diferencias en miles de unidades. Si MAE del método seleccionado es 1, el error absoluto medio equivale a mil unidades vendidas. Una reducción pequeña de RMSE no implica automáticamente que un método deba adoptarse; se debe considerar costo de errores y estabilidad. El baseline usa ventas medias de entrenamiento. Si los modelos con interacción tienen coeficientes muy parecidos, quizá las diferencias de pérdida no cambian mucho el ajuste en estos datos; compruébalo en vez de presuponerlo.
+
+```{r carseats-graficas-eval,fig.height=4.8}
+plot_eval(resB,"Miles de unidades")
+```
+
+```{r carseats-residuos,fig.height=6.8}
+plot_residuos(resB)
+```
+
+**Lectura:** busca dispersión creciente, predicciones extremas y subestimación sistemática. A diferencia del caso de salarios, las ventas están en otra escala y la distribución de residuos puede ser distinta. El mismo método no tiene por qué dominar ambos problemas.
+
+```{r carseats-subgrupos}
+# ¿Hay errores sistemáticos en un estante? Calculamos métricas descriptivas por grupo.
+# El tamaño se imprime: grupos pequeños no permiten conclusiones fuertes.
+error_grupo <- do.call(rbind,lapply(levels(testB$ShelveLoc),function(g) {
+  id <- testB$ShelveLoc==g
+  if (!any(id)) return(NULL)
+  do.call(rbind,lapply(metodos,function(m) {
+    data.frame(Estante=g,n=sum(id),Metodo=m,
+               MAE=mean(abs(resB$Yte[id]-resB$Pte[id,m])),
+               Sesgo=mean(resB$Yte[id]-resB$Pte[id,m]))
+  }))
+}))
+knitr::kable(error_grupo,digits=3)
+```
+
+**Lectura:** el MAE de cada grupo describe error típico en esas filas. Sesgo positivo indica subestimación del grupo; negativo, sobreestimación. No es una prueba de diferencia significativa ni una auditoría de equidad. Un error global aceptable puede ocultar errores sistemáticos en una categoría. `lapply` repite una función para cada estante, `do.call(rbind,...)` apila tablas pequeñas en una sola. No cambiamos el modelo mirando esta tabla de prueba.
+
+# Síntesis de la sesión y actividades
+
+```{r cierre-tabla}
+# Resumen de decisiones TOMADAS EN VALIDACIÓN; el error de prueba se reporta después.
+final <- data.frame(Caso=c("Hitters","Carseats"),
+                   Unidad=c("miles USD","miles de unidades"),
+                   Metodo_CV=c(cvA$seleccionado,cvB$seleccionado),
+                   Lambda_Ridge=c(cvA$lambda,cvB$lambda),
+                   RMSE_CV=c(cvA$rmse[cvA$seleccionado],cvB$rmse[cvB$seleccionado]),
+                   MAE_Prueba=c(resA$test[cvA$seleccionado,"MAE"],resB$test[cvB$seleccionado,"MAE"]),
+                   RMSE_Prueba=c(resA$test[cvA$seleccionado,"RMSE"],resB$test[cvB$seleccionado,"RMSE"]))
+knitr::kable(final,digits=3)
+```
+
+**Conclusión:** los métodos pueden tener la misma forma lineal pero estimar funcionales diferentes. En Hitters interesa la estabilidad ante colinealidad y salarios extremos; en Carseats interesa interpretar diferencias y pendientes por categorías, además de generalizar. La tabla no permite comparar numéricamente ambos RMSE porque las unidades difieren. La elección de un método depende de objetivo, supuestos, validación y costo de error. La regularización Ridge es una pieza de ML: elegimos un hiperparámetro con datos de validación y medimos generalización con prueba reservada.
+
+## Preguntas con respuestas orientadoras
+
+1. **¿Por qué Ridge no penaliza el intercepto?** Con columnas centradas, el intercepto estima la localización global de la respuesta mediante $\bar y$; penalizarlo forzaría esa localización hacia cero y haría el procedimiento dependiente de traslaciones de la respuesta. La penalización se dirige a las pendientes.
+2. **En Hitters, ¿por qué no basta el menor SSE de entrenamiento?** LS minimiza ese SSE por construcción. La comparación del RMSE fuera de muestra responde a generalización; una penalización puede mejorarla a costa de aumentar SSE interno.
+3. **¿Cómo se distingue robustez de regularización?** LAD, M y NP cambian el criterio residual para atenuar ciertos efectos de valores atípicos; Ridge cambia la estimación penalizando pendientes, con error cuadrático. Ninguno garantiza inmunidad a todo punto influyente.
+4. **¿Qué significa `Price_c:ShelveLocGood`?** Diferencia de pendiente del precio entre Good y Bad, manteniendo publicidad y zona fijas. La pendiente Good es la suma de las dos pendientes relevantes.
+5. **¿Qué diferencia Good − Bad hay a precio 130?** $\widehat\beta_G+30\widehat\theta_G$. Evalúala con cada columna de `resB$B` y verifica que el precio esté en el rango común.
+6. **¿Puede concluirse que Ridge es mejor si su RMSE de prueba es menor por 0.01?** No necesariamente. Es una diferencia descriptiva de una partición; evaluar repetibilidad requeriría un protocolo adicional, predefinido, sin reutilizar el test como validación.
+7. **¿Se puede aplicar el F de LS a una diferencia de pérdidas LAD o NP?** No. El F usa SSE y supuestos de LS; cada método posee sus procedimientos de inferencia.
+8. **¿Qué sucede si `Price` se centra en 120?** Para los ajustes clásicos, los valores ajustados no cambian con una reparametrización equivalente; los interceptos y contrastes a precio de referencia sí cambian. En Ridge, con columnas de interacción y penalización, la reparametrización puede modificar el ajuste.
+
+**Pequeño reto de cierre:** escribe un párrafo de cinco líneas para cada base: respuesta, criterio de selección, método elegido por CV, dos evidencias numéricas y una limitación del análisis. Usa los valores generados en tu HTML y evita explicaciones causales no justificadas.
+
+# Referencias y reproducibilidad
+
+- Birkes, D. y Dodge, Y. (1993). *Alternative Methods of Regression*. Wiley. Caps. 3–6 (LS, LAD, M, NP), cap. 8, pp. 173–187 (Ridge) y cap. 9 (comparación). Material original del curso: `Sesion_6_MEA_2_2026_3.R`, sección `Carseats`.
+- James, G., Witten, D., Hastie, T. y Tibshirani, R. (2021). *An Introduction to Statistical Learning*, 2.ª ed. Springer. [Libro y recursos](https://www.statlearning.com/). Datos: [Hitters](https://search.r-project.org/CRAN/refmans/ISLR2/html/Hitters.html), [Carseats](https://search.r-project.org/CRAN/refmans/ISLR2/html/Carseats.html).
+- [MASS::rlm](https://search.r-project.org/CRAN/refmans/MASS/html/rlm.html), [quantreg::rq](https://search.r-project.org/CRAN/refmans/quantreg/html/rq.html), [Rfit::rfit](https://search.r-project.org/CRAN/refmans/Rfit/html/rfit.html).
+- Hoerl, A. E. y Kennard, R. W. (1970). Ridge regression: biased estimation for nonorthogonal problems. *Technometrics*, 12(1), 55–67.
+
+```{r reproducibilidad}
+# Registra plataforma, versión de R y paquetes; útil al informar errores de Knit.
+sessionInfo()
+```
+
+> **Nota de uso.** El R Markdown contiene todo el código, las fórmulas y el estilo de alto contraste. Las salidas concretas se generan al compilar en RStudio. Se conservan los avisos de ajuste; reporta cualquier aviso de convergencia o error de instalación antes de usar las cifras para decisiones. Revisión de esta entrega: estructura, fórmulas y código inspeccionados; ejecución completa con R y Knit pendiente en un entorno con los paquetes instalados.

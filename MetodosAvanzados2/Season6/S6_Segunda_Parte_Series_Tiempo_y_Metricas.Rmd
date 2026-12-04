@@ -1,0 +1,967 @@
+---
+title: "Sesión 6 · Pronóstico y evaluación predictiva"
+subtitle: "Segunda parte | Métodos Estadísticos Avanzados II"
+author: "Universidad de La Sabana"
+lang: es
+output:
+  html_document:
+    theme: flatly
+    toc: true
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+    number_sections: true
+    highlight: tango
+    code_folding: show
+    mathjax: default
+    self_contained: true
+---
+
+<style>
+body{background:#f7fafc;color:#183145;font-family:system-ui,"Segoe UI",Arial,sans-serif;font-size:16px;line-height:1.72;}
+.main-container{max-width:1120px!important;}
+h1,h2,h3,h4{color:#123b55;font-weight:700;}
+h1.title{font-size:2.3em;line-height:1.18;margin-top:30px;}
+h1:not(.title){border-bottom:3px solid #168a91;padding-bottom:8px;margin-top:44px;}
+h2{border-bottom:1px solid #d2e4ea;padding-bottom:6px;margin-top:32px;}
+blockquote{border-left:5px solid #168a91;background:#e8f6f5;padding:13px 18px;color:#183b46;}
+pre{background:#f0f7f8!important;color:#183145!important;border:1px solid #c7dce1;border-left:5px solid #168a91;border-radius:8px;padding:13px!important;white-space:pre-wrap!important;overflow-wrap:anywhere;}
+pre code,pre:not([class]) code{color:inherit!important;background:transparent!important;}
+pre.sourceCode,div.sourceCode pre,pre.r{background:#eaf1fc!important;color:#142d4b!important;border-left:5px solid #426cb5!important;}
+pre.sourceCode code span,div.sourceCode pre code span{color:inherit!important;}
+div.sourceCode{background:transparent!important;}
+code{background:#e4f1f2;color:#084e5a;padding:2px 4px;border-radius:3px;}
+table{background:#fff;border-collapse:collapse;margin:14px 0 22px!important;}
+th{background:#dceff0!important;color:#143b48!important;}
+td,th{border:1px solid #d4e3e8!important;padding:8px 10px!important;}
+caption{color:#365766!important;font-weight:600;}
+.figure img,img{max-width:100%;border-radius:5px;}
+.tocify .active{background:#176d79!important;color:white!important;}
+.math{color:#123b55;}
+</style>
+
+> **Pregunta de cierre del curso:** ¿cómo sabemos si un modelo será útil cuando llegue una observación que todavía no conocemos? En esta práctica, la respuesta exige distinguir el ajuste sobre datos conocidos del desempeño sobre datos no utilizados para estimar el modelo.
+
+**Dos problemas, una misma idea.** Primero, pronosticar pasajeros de aerolíneas respetando el tiempo. Después, predecir el rendimiento de combustible de automóviles comparando LS, LAD, M de Huber, NP por rangos y Ridge. Las bases `AirPassengers` y `mtcars` vienen incluidas en el paquete `datasets` de R; no hay que descargar datos ni crear cuentas. Los valores numéricos del texto, las tablas y los gráficos se calculan al ejecutar este documento.
+
+**Objetivos.** Reconocer tendencia, estacionalidad y autocorrelación; entender el pronóstico fuera de muestra; calcular e interpretar MAE, MSE, RMSE, sesgo, MAPE, $R^2$ y una medida de mejora respecto a una referencia; comparar métodos bajo condiciones equivalentes sin utilizar la prueba para entrenar o seleccionar hiperparámetros.
+
+**Tiempo orientativo:** 35–45 minutos para el bloque A y 35–45 minutos para el bloque B. Si el tiempo de clase es menor, priorizar las tablas de pronóstico y de métricas, y dejar los ejercicios finales como trabajo autónomo.
+
+# Preparación de RStudio
+
+Abre este archivo `.Rmd` y ejecuta cada bloque con el botón verde **Run**, en orden. Alternativamente, usa **Knit → Knit to HTML** para obtener el documento con las ecuaciones, el código, las salidas y su análisis. Para compilar se requiere R Markdown y Pandoc (normalmente incluido en RStudio). Si faltan paquetes, ejecuta una vez en la consola lo siguiente. No hace falta reinstalarlos en cada clase.
+
+```r
+install.packages(c("rmarkdown", "knitr", "MASS", "quantreg", "Rfit"),
+                 repos = "https://cloud.r-project.org")
+```
+
+```{r inicio, include=FALSE}
+knitr::opts_chunk$set(echo=TRUE, message=FALSE, warning=TRUE,
+                      comment="## ", fig.align="center", fig.width=9.5,
+                      fig.height=5.2, dpi=140)
+options(width=105, scipen=5, contrasts=c("contr.treatment", "contr.poly"))
+# Paleta estable de la práctica. Los colores tienen significado, no decoran los datos.
+azul <- "#225FA5"; verde <- "#07877F"; naranja <- "#C26320"
+rojo <- "#B54749"; morado <- "#7656A9"; gris <- "#687788"
+# Formatea números para insertarlos en las explicaciones del documento.
+fmt <- function(x, d=2) formatC(x, digits=d, format="f", decimal.mark=",")
+# knitr::kable convierte tablas de R en tablas HTML legibles.
+tabla <- function(x, caption=NULL, digits=3, row.names=FALSE) {
+  knitr::kable(x, caption=caption, digits=digits, row.names=row.names)
+}
+```
+
+| Instrucción de R | Qué significa en esta práctica |
+|:--|:--|
+| `x <- ...` | Guardar el resultado con el nombre `x`. |
+| `datos$mpg` | Extraer la columna `mpg` de una tabla. |
+| `datos[filas, columnas]` | Seleccionar filas y columnas; dejar vacío significa todas. |
+| `c()`, `rep()`, `seq_along()` | Construir vectores, repetir valores y generar índices. |
+| `y ~ x + z` | Especificar la respuesta y los predictores de un modelo. |
+| `predict(modelo, newdata=...)` | Predecir sobre nuevas observaciones con un modelo ya estimado. |
+| `mean()`, `abs()`, `sqrt()` | Media, valor absoluto y raíz cuadrada. |
+| `function()`, `for`, `if` | Definir un cálculo reutilizable, repetirlo, tomar decisiones. |
+| `paquete::funcion()` | Llamar una función de un paquete concreto sin cargar todas sus funciones. |
+
+No memorices todas las instrucciones. Lee primero la ecuación y luego identifica qué variable de R representa cada cantidad.
+
+# Bloque A · Introducción a las series de tiempo
+
+## Una observación tiene una posición temporal
+
+Una serie de tiempo es una sucesión ordenada $Y_1,\ldots,Y_T$. El orden es parte de la información. A diferencia de una tabla de automóviles, el valor de un mes puede depender de los meses anteriores. Si queremos pronosticar $Y_{T+h}$, solo podremos utilizar lo que era conocido hasta el instante $T$.
+
+Trabajaremos con `AirPassengers`: totales mensuales de pasajeros internacionales de aerolíneas entre 1949 y 1960, expresados en **miles de pasajeros**. Es un ejemplo clásico de Box y Jenkins. En R tiene clase `ts` (time series).
+
+```{r A-datos}
+# El objeto ya existe en la distribución estándar de R.
+pasajeros <- datasets::AirPassengers
+# class() indica el tipo de objeto; start/end, los límites del calendario.
+class(pasajeros)
+start(pasajeros)
+end(pasajeros)
+frequency(pasajeros)
+length(pasajeros)
+# Mostrar el primer año como tabla: el índice t no es el número de pasajeros.
+meses <- c("Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic")
+tabla(data.frame(Mes=meses, Miles=as.numeric(pasajeros)[1:12]),
+      "Primeras doce observaciones (1949)", digits=0)
+```
+
+**Interpretación.** Hay `r length(pasajeros)` observaciones. `frequency()` vale `r frequency(pasajeros)`: representa doce datos por año, no doce años ni doce pasajeros. En enero de 1949 se registraron `r pasajeros[1]` mil pasajeros. El objeto `ts` conserva la frecuencia y el calendario; si se convierte con `as.numeric()` quedan solo los valores. Por eso guardaremos también los índices temporales.
+
+### Separación cronológica antes de analizar y pronosticar
+
+Vamos a simular una decisión al finalizar diciembre de 1959. Entrenamiento: enero de 1949 a diciembre de 1959. Prueba: los doce meses de 1960. No mezclaremos meses al azar. El horizonte $h=1,\ldots,12$ indica cuántos meses en el futuro se quiere predecir desde el mismo origen.
+
+```{r A-particion}
+# window() extrae un intervalo del objeto ts conservando su frecuencia.
+serie_ent <- window(pasajeros, end=c(1959,12))
+serie_pru <- window(pasajeros, start=c(1960,1))
+# La prueba queda reservada hasta calcular todos los pronósticos.
+stopifnot(length(serie_ent)==132, length(serie_pru)==12)
+tabla(data.frame(Conjunto=c("Entrenamiento","Prueba"),
+                  Desde=c("1949-01","1960-01"), Hasta=c("1959-12","1960-12"),
+                  Meses=c(length(serie_ent),length(serie_pru))), "Partición cronológica")
+# El eje t de la serie ts está expresado en años con subdivisiones mensuales.
+plot(serie_ent, col=azul, lwd=2, xlab="Año", ylab="Miles de pasajeros",
+     main="Información disponible hasta diciembre de 1959", xlim=c(1949,1961))
+grid(col="#DFE8EE")
+abline(v=1960, col=rojo, lty=2, lwd=2)
+text(1960.38, max(serie_ent)*0.88, "Futuro\nreservado", col=rojo, cex=.85)
+```
+
+**Análisis.** La línea discontinua representa el momento a partir del cual no conocemos la respuesta. La curva muestra un crecimiento sostenido y oscilaciones que se repiten aproximadamente cada año. La amplitud de estas oscilaciones parece aumentar con el nivel de pasajeros. Este comportamiento invita a comparar un efecto estacional aditivo con uno proporcional al nivel. No hemos consultado los resultados de 1960 para tomar esa decisión.
+
+Si aleatorizáramos los meses, el entrenamiento podría contener diciembre de 1960 mientras evaluamos enero de 1950: sería una evaluación retrospectiva con información que no habría existido al realizar el pronóstico. Esa es una forma de **fuga temporal de información**.
+
+## Tendencia, estacionalidad y ruido
+
+En una descomposición aditiva, la magnitud estacional es aproximadamente constante:
+
+$$Y_t=T_t+S_t+E_t.$$
+
+En una descomposición multiplicativa, la estacionalidad actúa proporcionalmente al nivel:
+
+$$Y_t=T_t\,S_t\,E_t,$$
+
+donde $T_t$ representa la tendencia, $S_t$ el efecto estacional y $E_t$ la parte no explicada por estas componentes. No significa que cada componente sea observable directamente: se estiman a partir de la serie.
+
+El operador `cycle()` identifica el mes de cada observación. `tapply()` divide un vector en grupos y aplica la función indicada; aquí calcularemos una media por mes y año usando solo entrenamiento.
+
+```{r A-estacionalidad, fig.height=5.3}
+# Agrupar por mes y por año.
+mes_ent <- cycle(serie_ent)
+anio_ent <- floor(time(serie_ent)+1e-8)
+medias_mes <- tapply(as.numeric(serie_ent), mes_ent, mean)
+medias_anio <- tapply(as.numeric(serie_ent), anio_ent, mean)
+tabla(data.frame(Mes=meses, Media_miles=as.numeric(medias_mes)),
+      "Media de pasajeros por mes (1949–1959)", digits=1)
+par(mfrow=c(1,2), mar=c(5,4.2,3,1))
+barplot(medias_mes, names.arg=meses, col=verde, border=NA,
+        ylab="Miles de pasajeros", main="Perfil mensual", las=2, cex.names=.78)
+plot(as.numeric(names(medias_anio)), medias_anio, type="b", pch=19,
+     col=azul, lwd=2, xlab="Año", ylab="Media anual (miles)", main="Evolución anual")
+grid(col="#DFE8EE")
+par(mfrow=c(1,1))
+```
+
+**Lectura de la salida.** El mes con mayor promedio histórico es `r meses[which.max(medias_mes)]` (`r fmt(max(medias_mes),1)` mil); el de menor promedio es `r meses[which.min(medias_mes)]` (`r fmt(min(medias_mes),1)` mil). No significa que todos los años el máximo y el mínimo ocurran exactamente en esos meses. La media anual pasó de `r fmt(medias_anio[1],1)` mil en 1949 a `r fmt(tail(medias_anio,1),1)` mil en 1959: un crecimiento acumulado de `r fmt(100*(tail(medias_anio,1)/medias_anio[1]-1),1)` %. El perfil mensual es descriptivo y no prueba una causa del comportamiento; las medias por mes también mezclan años de distintos niveles.
+
+La función `decompose()` utiliza promedios móviles centrados para estimar la tendencia y luego obtiene los factores estacionales y el residuo. Como la amplitud aumenta y todos los datos son positivos, ensayamos una descomposición multiplicativa.
+
+```{r A-descomposicion, fig.height=8.2}
+# Solo se descompone la serie de entrenamiento, no todo el intervalo 1949–1960.
+desc <- decompose(serie_ent, type="multiplicative")
+# Dibujar las cuatro componentes sobre su calendario original.
+par(mfrow=c(4,1),mar=c(3.3,4.3,2.5,1))
+plot(serie_ent,col=azul,lwd=1.7,main="Serie observada",xlab="",ylab="Miles")
+plot(desc$trend,col=verde,lwd=2,main="Tendencia estimada",xlab="",ylab="Miles")
+plot(desc$seasonal,col=naranja,lwd=1.7,main="Factor estacional",xlab="",ylab="Factor")
+abline(h=1,col=gris,lty=2)
+plot(desc$random,col=morado,lwd=1.6,main="Componente restante",xlab="Año",ylab="Factor")
+abline(h=1,col=gris,lty=2)
+par(mfrow=c(1,1))
+tabla(data.frame(Mes=meses, Factor=as.numeric(desc$figure)),
+      "Factores estacionales multiplicativos estimados", digits=3)
+```
+
+**Cómo interpretar los cuatro paneles.** El primero es la serie observada; el segundo suaviza la evolución de largo plazo; el tercero contiene un patrón anual repetido; el cuarto expresa la parte que el procedimiento no explica. En el modelo multiplicativo, un factor estacional de 1 significa ausencia de aumento o reducción respecto a la tendencia; 1,20 significa 20 % por encima. En la salida, `r meses[which.max(desc$figure)]` tiene factor `r fmt(max(desc$figure),3)` (aproximadamente `r fmt(100*(max(desc$figure)-1),1)` % por encima de la tendencia estimada). El factor mínimo es `r fmt(min(desc$figure),3)` en `r meses[which.min(desc$figure)]`. Los extremos sin tendencia o residuo en la gráfica son `NA` del promedio móvil centrado; no son meses de cero pasajeros ni observaciones faltantes en la base original. Esta descomposición es retrospectiva dentro del entrenamiento y no constituye por sí misma un pronóstico.
+
+## Autocorrelación y transformaciones
+
+Un resumen del grado de asociación lineal entre la serie y sus valores anteriores es la autocorrelación muestral al rezago $k$:
+
+$$\widehat\rho(k)=\frac{\sum_{t=k+1}^T (y_t-\bar y)(y_{t-k}-\bar y)}{\sum_{t=1}^T(y_t-\bar y)^2}.$$
+
+El rezago 1 representa un mes; el rezago 12, el mismo mes del año anterior. Una autocorrelación elevada no prueba causalidad ni estacionariedad. Una tendencia creciente puede generar autocorrelaciones altas incluso cuando la estructura de las innovaciones es distinta.
+
+El logaritmo ayuda a representar un crecimiento aproximadamente multiplicativo. La diferencia estacional
+
+$$\Delta_{12}\log Y_t=\log Y_t-\log Y_{t-12}=\log\left(\frac{Y_t}{Y_{t-12}}\right)$$
+
+compara un mes con el mismo mes del año anterior. No calcula diferencias entre enero y febrero del mismo año.
+
+```{r A-acf, fig.height=6.4}
+log_ent <- log(serie_ent)
+# lag=12 resta el logaritmo de doce observaciones atrás.
+dif12 <- diff(log_ent, lag=12)
+# as.numeric permite que los ejes de acf estén en meses, no en años.
+a <- acf(as.numeric(log_ent), lag.max=36, plot=FALSE)
+b <- acf(as.numeric(dif12), lag.max=36, plot=FALSE)
+par(mfrow=c(2,2), mar=c(4,4,3,1))
+plot(log_ent, col=azul, lwd=1.8, main="Log de pasajeros", xlab="Año", ylab="log(Y)")
+plot(dif12, col=verde, lwd=1.8, main="Diferencia estacional", xlab="Año", ylab="Delta 12 log(Y)")
+acf(as.numeric(log_ent), lag.max=36, main="ACF del logaritmo", col=azul)
+acf(as.numeric(dif12), lag.max=36, main="ACF después de diferenciar", col=verde)
+par(mfrow=c(1,1))
+# La posición 1 contiene el rezago cero; la posición 13, el rezago 12.
+tabla(data.frame(Serie=c("log(Y)","Delta estacional log(Y)"),
+                  ACF_1=c(as.numeric(a$acf)[2],as.numeric(b$acf)[2]),
+                  ACF_12=c(as.numeric(a$acf)[13],as.numeric(b$acf)[13])),
+      "Autocorrelaciones muestrales", digits=3)
+```
+
+**Análisis.** La autocorrelación a doce meses antes de diferenciar es `r fmt(as.numeric(a$acf)[13],3)` y después es `r fmt(as.numeric(b$acf)[13],3)`. La transformación elimina doce valores iniciales porque para ellos no hay un mes anterior a distancia 12 dentro de la muestra. Es útil comprobar si se reduce la estructura persistente, no exigir que todas las barras desaparezcan. Las líneas de referencia de `acf()` son orientativas bajo supuestos de ruido blanco; no certifican estacionariedad. La serie diferenciada puede conservar dinámica temporal. Para una introducción no ajustaremos ARIMA: su identificación, estimación y diagnóstico merecen un curso propio.
+
+## Cuatro reglas de pronóstico: desde una referencia hasta una regresión
+
+Sea $T=132$ el último mes conocido. Compararemos cuatro pronósticos de los meses $h=1,\ldots,12$ siguientes, todos construidos con la misma información.
+
+**1. Ingenuo de nivel.** Predice que todos los meses tendrán el último nivel observado:
+
+$$\widehat Y_{T+h\mid T}=Y_T.$$
+
+**2. Ingenuo estacional.** Repite el valor del mismo mes del último año conocido:
+
+$$\widehat Y_{T+h\mid T}=Y_{T+h-12},\qquad 1\le h\le12.$$
+
+**3. Regresión con tendencia y estacionalidad aditiva.** Si $D_{jt}$ vale 1 cuando la observación es del mes $j$, y 0 en caso contrario, tomando enero como referencia:
+
+$$Y_t=\beta_0+\beta_1t+\sum_{j=2}^{12}\gamma_jD_{jt}+\varepsilon_t.$$
+
+Aquí $\beta_1$ mide miles de pasajeros adicionales por mes, manteniendo constante el efecto del mes del año. Por ejemplo, $\gamma_7$ representa la diferencia modelada de julio respecto a enero, manteniendo fijo el índice temporal (contraste algebraico).
+
+**4. Regresión en escala logarítmica con tendencia y estacionalidad.**
+
+$$\log Y_t=\alpha_0+\alpha_1t+\sum_{j=2}^{12}\delta_jD_{jt}+u_t.$$
+
+La tendencia en la escala original es aproximadamente multiplicativa. Un mes adicional, manteniendo fijo el efecto estacional, multiplica el nivel central modelado por $e^{\alpha_1}$. El cambio porcentual anual para el mismo mes es $100(e^{12\alpha_1}-1)$.
+
+Para predecir una media en la escala original no es suficiente exponenciar automáticamente. Por convexidad de la función exponencial, en general $E(e^U)\ne e^{E(U)}$. Usaremos la corrección de retransformación de Duan (*smearing*):
+
+$$\widehat Y_{T+h\mid T}=\exp(\widehat\eta_{T+h})\underbrace{\frac{1}{T}\sum_{t=1}^T \exp(\widehat u_t)}_{\widehat c}.$$
+
+La corrección usa únicamente residuos de entrenamiento y supone que el factor de retransformación es aproximadamente estable respecto a los predictores. No garantiza insesgamiento si cambia la distribución de los errores. Sin corrección, $\exp(\widehat\eta)$ estima una localización geométrica (y puede estimar la mediana bajo condiciones de simetría en log), no necesariamente la media.
+
+### Construcción de los modelos en R
+
+`factor()` representa categorías. `lm()` crea automáticamente once columnas indicadoras para los meses y deja enero como categoría de referencia. Las fechas de los doce meses futuros son conocidas antes del pronóstico; sus respuestas no.
+
+```{r A-regresiones}
+# Crear una tabla exclusivamente con las respuestas conocidas.
+datos_ts <- data.frame(t=seq_len(length(serie_ent)),
+                       mes=factor(as.integer(cycle(serie_ent)), levels=1:12, labels=meses),
+                       y=as.numeric(serie_ent))
+# La tabla futura no contiene una columna y: no conoce ninguna respuesta de 1960.
+calendario <- data.frame(t=length(serie_ent)+seq_len(12),
+                         mes=factor(1:12, levels=1:12, labels=meses))
+# Ajuste por mínimos cuadrados en dos escalas distintas.
+mod_ad <- lm(y ~ t + mes, data=datos_ts)
+mod_log <- lm(log(y) ~ t + mes, data=datos_ts)
+# El producto de matrices de diseño por coeficientes es lo que realiza predict.lm.
+head(model.matrix(mod_ad), 3)
+tabla(data.frame(Modelo=c("Aditivo","Logarítmico"),
+                  Pendiente=c(coef(mod_ad)["t"],coef(mod_log)["t"]),
+                  R2_ajuste=c(summary(mod_ad)$r.squared,summary(mod_log)$r.squared)),
+      "Pendiente y R² interno en la escala de cada modelo", digits=4)
+```
+
+**Análisis de la matriz de diseño y de la pendiente.** Las filas de `model.matrix()` comienzan con 1 para el intercepto; la columna `t` recorre el tiempo, y la indicadora `mesFeb` se activa únicamente en febrero. El modelo aditivo estima una tendencia de `r fmt(coef(mod_ad)["t"])` miles de pasajeros por mes (aproximadamente `r fmt(12*coef(mod_ad)["t"],1)` mil por año, a igual mes estacional). El modelo logarítmico estima un crecimiento de `r fmt(100*(exp(12*coef(mod_log)["t"])-1),1)` % anual a igual mes. Su factor de julio frente a enero, a igual tendencia, es `r fmt(exp(coef(mod_log)["mesJul"]),3)`. Esto refleja una asociación modelada, no una explicación causal. Los $R^2$ de esta tabla se calculan sobre **respuestas distintas** (`y` y `log(y)`); no deben emplearse para decidir cuál pronostica mejor pasajeros.
+
+```{r A-pronosticos}
+# rep(x, 12) repite x doce veces. tail(x, 12) extrae las últimas doce observaciones.
+c_smear <- mean(exp(residuals(mod_log)))
+p_ts <- data.frame(Ingenuo=rep(as.numeric(tail(serie_ent,1)),12),
+                   Estacional=as.numeric(tail(serie_ent,12)),
+                   Aditivo=as.numeric(predict(mod_ad, newdata=calendario)),
+                   Logaritmico=c_smear*exp(as.numeric(predict(mod_log, newdata=calendario))))
+# Comprobar que se hicieron exactamente doce pronósticos por método.
+stopifnot(nrow(p_ts)==12, all(is.finite(as.matrix(p_ts))))
+tabla(cbind(Mes=meses,p_ts),"Pronósticos preparados antes de observar 1960", digits=1)
+c_smear
+```
+
+**Lectura.** La columna `Ingenuo` es constante; la columna `Estacional` repite exactamente los doce meses de 1959; las regresiones combinan tendencia y estacionalidad. La corrección de retransformación es `r fmt(c_smear,4)`, próxima a uno si la dispersión en log es pequeña. No se actualizaron los modelos mes a mes con los datos reales de 1960: son pronósticos de horizonte creciente, realizados desde un origen común.
+
+## Evaluación de los pronósticos: observar ahora la prueba
+
+Para un conjunto de $m$ observaciones no utilizadas en la estimación, definimos
+
+$$e_i=y_i-\widehat y_i,\qquad
+\operatorname{MAE}=\frac{1}{m}\sum_{i=1}^{m}|e_i|,\qquad
+\operatorname{RMSE}=\sqrt{\frac{1}{m}\sum_{i=1}^{m}e_i^2},\qquad
+\operatorname{Sesgo}=\frac{1}{m}\sum_{i=1}^{m}e_i.$$
+
+El MAE y el RMSE están en miles de pasajeros; un MAE de 20 significa un error absoluto promedio de 20 mil pasajeros. El RMSE penaliza más los errores grandes. Con nuestra convención de signos, sesgo positivo indica subestimación media, y negativo, sobreestimación media. Un sesgo cercano a cero puede ocultar errores positivos y negativos que se cancelan.
+
+```{r A-metricas}
+# Hasta aquí los pronósticos se construyeron sin usar serie_pru.
+y_ts <- as.numeric(serie_pru)
+# Cada fila contendrá los errores de los cuatro métodos para el mismo mes.
+e_ts <- sweep(as.matrix(p_ts), MARGIN=1, STATS=y_ts, FUN=function(p,y) y-p)
+# sweep resta cada predicción de su valor observado sin reordenar filas.
+# colMeans calcula una media por cada columna (método).
+mt_ts <- data.frame(Metodo=colnames(e_ts),
+                    MAE=colMeans(abs(e_ts)), RMSE=sqrt(colMeans(e_ts^2)),
+                    Sesgo=colMeans(e_ts), row.names=NULL)
+mt_ts$Mejora_MSE_vs_estacional_pct <- 100*(1-(mt_ts$RMSE/mt_ts$RMSE[mt_ts$Metodo=="Estacional"])^2)
+tabla(cbind(Mes=meses, Observado=y_ts, p_ts), "Observaciones y pronósticos en 1960 (miles)", digits=1)
+tabla(mt_ts[order(mt_ts$RMSE),], "Evaluación fuera de muestra: menor MAE y RMSE es mejor", digits=2)
+```
+
+```{r A-graficas-prueba, fig.height=7.3}
+cols_ts <- c(Ingenuo=gris,Estacional=naranja,Aditivo=azul,Logaritmico=verde)
+par(mfrow=c(2,1), mar=c(4.2,4.5,3,1))
+# Usar un eje mensual simple para comparar pronósticos y observaciones.
+matplot(1:12, as.matrix(p_ts), type="l", lty=c(3,2,1,1), lwd=2,
+        col=cols_ts, xaxt="n", xlab="Mes de 1960", ylab="Miles de pasajeros",
+        ylim=range(y_ts,as.matrix(p_ts)), main="Pronósticos frente a observaciones")
+axis(1, at=1:12, labels=meses, cex.axis=.85)
+lines(1:12,y_ts,col="#172F43",lwd=2.8,type="b",pch=19)
+legend("topleft",c("Observado",names(cols_ts)), col=c("#172F43",cols_ts),
+       lty=c(1,3,2,1,1),lwd=2,bty="n",cex=.79,ncol=2)
+matplot(1:12,e_ts,type="b",pch=1:4,lty=1,col=cols_ts,lwd=1.7,
+        xaxt="n",xlab="Mes de 1960",ylab="Observado - pronóstico",main="Errores por horizonte")
+axis(1, at=1:12, labels=meses, cex.axis=.85)
+abline(h=0,lty=2,col=gris)
+par(mfrow=c(1,1))
+```
+
+```{r A-resumen-resultados, echo=FALSE}
+i_ts_mae <- which.min(mt_ts$MAE)
+i_ts_rmse <- which.min(mt_ts$RMSE)
+nombre_ts <- mt_ts$Metodo[i_ts_rmse]
+peor_mes <- which.max(abs(e_ts[,nombre_ts]))
+mejora_ts <- mt_ts$Mejora_MSE_vs_estacional_pct[i_ts_rmse]
+```
+
+**Análisis de resultados, no solo del gráfico.**
+
+- Por MAE, el menor valor es el de **`r mt_ts$Metodo[i_ts_mae]`**, `r fmt(mt_ts$MAE[i_ts_mae])` mil pasajeros. Por RMSE, el menor es el de **`r nombre_ts`**, `r fmt(mt_ts$RMSE[i_ts_rmse])` mil. `r if(i_ts_mae==i_ts_rmse) "Ambas métricas coinciden en este ejemplo, aunque no miden lo mismo." else "Las métricas no coinciden: el método que reduce la magnitud promedio del error no es necesariamente el que evita mejor los errores grandes."`
+- El método con menor RMSE tiene sesgo `r fmt(mt_ts$Sesgo[i_ts_rmse])` mil: `r if(abs(mt_ts$Sesgo[i_ts_rmse])<0.01) "prácticamente nulo en promedio" else if(mt_ts$Sesgo[i_ts_rmse]>0) "subestima el nivel en promedio" else "sobreestima el nivel en promedio"`. Si toda una estación presenta errores del mismo signo, una parte de la estructura sistemática no está capturada.
+- La mejora en error cuadrático medio frente al ingenuo estacional es `r fmt(mejora_ts,1)` %. Es una reducción **del MSE**, no del número de pasajeros. Un valor positivo implica mejor desempeño que la referencia estacional; cero, empate.
+- Para ese método, el mayor error absoluto ocurre en `r meses[peor_mes]`: observamos `r y_ts[peor_mes]` mil y se predijeron `r fmt(p_ts[peor_mes,nombre_ts],1)` mil, un error con signo de `r fmt(e_ts[peor_mes,nombre_ts],1)` mil. Identificar el mes y la magnitud es más útil que decir simplemente que el modelo "es bueno".
+- El ingenuo de nivel no incorpora la estacionalidad. El estacional sí reproduce el perfil anual, pero no necesariamente el crecimiento. La regresión aditiva supone oscilaciones de tamaño estable y la logarítmica permite efectos proporcionales. Estas hipótesis explican sus formas, no garantizan su desempeño en cualquier otra serie.
+
+**Conclusión estadística.** Estamos comparando un único año futuro, no múltiples períodos independientes. No se deben hacer afirmaciones universales sobre superioridad ni cambiar el modelo para mejorar los errores de 1960 y volver a llamar a ese año prueba. Si quisiéramos elegir un pronosticador antes del futuro, utilizaríamos varios orígenes móviles dentro de 1949–1959, ajustando con meses anteriores a cada origen y evaluando con los siguientes; luego abriríamos 1960 una sola vez. El análisis de errores de pronóstico y su dependencia temporal es distinto de las pruebas t clásicas de regresión: `summary(lm())` por sí solo no garantiza inferencia válida cuando los errores están autocorrelacionados.
+
+> **Punto de control.** ¿Podrías pronosticar enero de 1960 con el promedio de todos los meses de 1960? No: eso usa las respuestas que pretendemos predecir. ¿Puedes usar que enero es enero? Sí: el calendario es información conocida de antemano.
+
+# Bloque B · Métricas para comparar métodos de regresión lineal
+
+## Una partición común y un objetivo claro
+
+En este bloque trabajamos con `mtcars`, datos históricos de 32 automóviles (modelos de 1973–1974), recogidos de *Motor Trend*. La respuesta `mpg` expresa millas por galón estadounidense; valores mayores corresponden a mayor rendimiento de combustible. El objetivo es predictivo: estimar `mpg` de un automóvil a partir de características numéricas conocidas. No se pretende extrapolar a los vehículos actuales ni establecer causas.
+
+| Variable | Papel | Unidad |
+|:--|:--|:--|
+| `mpg` | Respuesta $Y$ | Millas/galón estadounidense (mpg) |
+| `wt` | Peso $X_1$ | Miles de libras |
+| `hp` | Potencia $X_2$ | Caballos de fuerza (horsepower bruto) |
+| `disp` | Cilindrada $X_3$ | Pulgadas cúbicas |
+
+Para estimar los modelos de esta sección se necesitan `MASS`, `quantreg` y `Rfit`. Ridge se implementará en R base. `requireNamespace()` comprueba si un paquete está disponible. Si aparece un error de instalación, el bloque A puede ejecutarse independientemente: utiliza solamente funciones base de R y `knitr` para las tablas.
+
+```{r B-preparar}
+paquetes <- c("MASS","quantreg","Rfit")
+# ! invierte TRUE/FALSE; vapply comprueba cada nombre y devuelve un vector lógico.
+faltan <- paquetes[!vapply(paquetes, requireNamespace, logical(1), quietly=TRUE)]
+if(length(faltan)>0) stop("Instala antes de continuar: ",paste(faltan,collapse=", "))
+tabla(data.frame(Paquete=paquetes,
+                  Version=vapply(paquetes,function(x) as.character(utils::packageVersion(x)),character(1))),
+      "Versiones de los paquetes usados")
+# Seleccionar solamente la respuesta y los tres predictores definidos antes de analizar.
+autos <- datasets::mtcars[,c("mpg","wt","hp","disp")]
+stopifnot(nrow(autos)==32, !anyNA(autos))
+# Permutación fija elegida al azar sin consultar los valores de las variables.
+# Se conserva para que todos los estudiantes obtengan exactamente los mismos índices.
+orden <- c(15,28,13,26,17,14,16,31,32,20,30,5,18,29,23,8,
+           4,7,1,27,6,21,25,22,24,3,10,12,11,2,19,9)
+# Si quieres explorar otra partición en un ejercicio, R permite:
+# set.seed(2026); orden <- sample.int(nrow(autos))
+ind_ent <- orden[1:24]; ind_pru <- orden[25:32]
+ent <- autos[ind_ent,,drop=FALSE]; pru <- autos[ind_pru,,drop=FALSE]
+stopifnot(length(intersect(ind_ent,ind_pru))==0,
+          setequal(c(ind_ent,ind_pru),seq_len(nrow(autos))))
+tabla(data.frame(Conjunto=c("Entrenamiento","Prueba"),N=c(nrow(ent),nrow(pru)),
+                  Proporcion=c(nrow(ent),nrow(pru))/nrow(autos)), "Tamaños de los conjuntos")
+tabla(head(ent),"Primeras observaciones de entrenamiento",row.names=TRUE)
+```
+
+**Interpretación.** Los 24 automóviles del entrenamiento permiten estimar los modelos; los 8 de prueba se reservan hasta tener todas las predicciones. `intersect()` verifica que no haya automóviles repetidos entre ambos. La aleatorización tiene sentido para ilustrar una evaluación transversal sin orden temporal explícito, pero no demuestra independencia estadística, representatividad ni validez para automóviles de otra época. En series de tiempo no se haría este reparto aleatorio. Ocho observaciones de prueba son pocas: un único error extremo puede cambiar sensiblemente las métricas.
+
+## Exploración de entrenamiento e interpretación de predictores
+
+```{r B-exploracion, fig.height=6.6}
+# summary describe mínimos, cuartiles, medianas y máximos de cada variable.
+summary(ent)
+# cor() calcula correlaciones lineales de Pearson, usando solo las filas de entrenamiento.
+cor_ent <- cor(ent)
+tabla(round(cor_ent,3),"Correlaciones de entrenamiento",row.names=TRUE)
+par(mfrow=c(2,2),mar=c(4.4,4.4,3,1))
+for(v in c("wt","hp","disp")) {
+  plot(ent[[v]], ent$mpg, pch=19, col=azul, xlab=v, ylab="mpg",
+       main=paste("Rendimiento y",v))
+  # abline añade una recta marginal simple, no el ajuste múltiple.
+  abline(lm(ent$mpg ~ ent[[v]]),col=naranja,lwd=2)
+}
+plot(ent$wt, ent$disp, pch=19,col=verde,xlab="Peso (miles de lb)",
+     ylab="Cilindrada (pulg³)",main="Dependencia entre predictores")
+par(mfrow=c(1,1))
+```
+
+**Análisis.** En entrenamiento, el peso tiene correlación `r fmt(cor_ent["mpg","wt"],3)` con `mpg`; la correlación entre peso y cilindrada es `r fmt(cor_ent["wt","disp"],3)`. La primera describe una relación marginal. La segunda indica que los predictores pueden aportar información redundante: en un modelo múltiple, cada coeficiente mide la asociación parcial manteniendo constantes los otros predictores. El signo o la magnitud de una pendiente parcial no tiene por qué reproducir una correlación marginal. La colinealidad puede inflar la variabilidad de los coeficientes LS; es una motivación para Ridge, no una prueba de que necesariamente reduzca el error de prueba.
+
+## Misma forma funcional, distintos criterios de estimación
+
+Fijamos para los cinco métodos la misma ecuación:
+
+$$Y_i=\beta_0+\beta_1\,wt_i+\beta_2\,hp_i+\beta_3\,disp_i+\varepsilon_i,$$
+
+$$\widehat y_i=\widehat\beta_0+\widehat\beta_1\,wt_i+\widehat\beta_2\,hp_i+\widehat\beta_3\,disp_i,\qquad e_i(\boldsymbol\beta)=y_i-\beta_0-\sum_{j=1}^{3}\beta_jx_{ij}.$$
+
+| Método | Criterio sobre entrenamiento | Función de R |
+|:--|:--|:--|
+| LS | $\min\sum_i e_i^2$ | `lm()` |
+| LAD | $\min\sum_i |e_i|$ | `quantreg::rq(tau=0.5)` |
+| M de Huber | $\min\sum_i\rho_k(e_i/s)$ para escala $s$ fija | `MASS::rlm()` con IRLS |
+| NP por rangos | $\min\sum_i a(R_i)e_i$ sobre pendientes; intercepto por mediana | `Rfit::rfit()` |
+| Ridge | $\min\{n^{-1}\sum_i e_i^2+\lambda\sum_j\gamma_j^2\}$ con predictores estandarizados | Álgebra lineal en R base |
+
+En Huber, con $k=1,345$, la pérdida es
+
+$$\rho_k(u)=\begin{cases}u^2/2,& |u|\le k,\\k|u|-k^2/2,& |u|>k.\end{cases}$$
+
+La implementación M actualiza también la escala robusta $s$. Sus pesos disminuyen cuando el residuo estandarizado es grande. NP significa aquí estimación basada en rangos de residuos (no suavizado LOESS). Para Wilcoxon, $a(R_i)=R_i-(n+1)/2$ salvo un factor positivo; la dispersión es equivalente a $\tfrac12\sum_{i<j}|e_i-e_j|$. El intercepto desaparece de las diferencias y se estima luego mediante la mediana de los residuos sin intercepto. En LAD, la mediana condicional es la interpretación de la recta si el modelo de mediana es adecuado; LS aproxima la media condicional si se cumplen sus supuestos. M y NP estiman una localización robusta bajo sus respectivos modelos de error. Ninguno es automáticamente inmune a observaciones de alto apalancamiento.
+
+### Ajustar LS, LAD, M y NP
+
+```{r B-ajustes}
+# Esta fórmula es una especificación, todavía no contiene coeficientes estimados.
+formula_autos <- mpg ~ wt + hp + disp
+# delete.response conserva solo los predictores para construir matrices de predicción.
+terminos_pred <- delete.response(terms(formula_autos))
+# Las cuatro llamadas reciben exactamente el mismo conjunto de entrenamiento.
+ls <- lm(formula_autos, data=ent)
+lad <- quantreg::rq(formula_autos, data=ent, tau=0.5, method="br")
+huber <- MASS::rlm(formula_autos, data=ent, method="M", psi=MASS::psi.huber,
+                   scale.est="MAD", maxit=200)
+# Fijar semilla: Rfit puede usar una pequeña perturbación al intentar converger.
+set.seed(610)
+np <- Rfit::rfit(formula_autos, data=ent, scores=Rfit::wscores, symmetric=FALSE)
+# Una advertencia de convergencia exige examinar el ajuste antes de concluir.
+if(!isTRUE(huber$converged)) warning("Huber no convergió; revisar antes de interpretar.")
+# model.matrix construye una columna de unos para el intercepto y las tres variables.
+X_ent <- model.matrix(formula_autos, data=ent)
+stopifnot(qr(X_ent)$rank==ncol(X_ent))
+head(X_ent,3)
+summary(ls)
+```
+
+**Lectura de `summary(ls)`.** `Estimate` corresponde a cada $\widehat\beta_j$, `Std. Error` a una estimación de su error estándar, `t value` al cociente entre ambas cantidades, y `Pr(>|t|)` al p-valor bilateral bajo los supuestos de la inferencia LS clásica. El coeficiente del peso es `r fmt(coef(ls)["wt"],3)` mpg por mil libras, manteniendo fijas potencia y cilindrada. Un intervalo o p-valor no mide el desempeño predictivo sobre automóviles nuevos. El $R^2$ que imprime `summary()` (`r fmt(summary(ls)$r.squared,3)`) es de entrenamiento; no es la métrica de prueba. No hay que comparar p-valores de diferentes métodos como si midieran lo mismo. En esta segunda parte nos concentraremos en predicción; para inferencia LAD, M y NP deben usarse procedimientos propios de cada método.
+
+## Ridge: seleccionar la penalización sin abrir la prueba
+
+Ridge resuelve un problema de regularización. Sea $z_{ij}=(x_{ij}-\bar x_j)/s_j$ usando medias y desviaciones estándar de entrenamiento. Para $\lambda\ge0$ ajustamos
+
+$$\min_{\gamma_0,\boldsymbol\gamma}\left\{\frac{1}{n}\sum_{i=1}^n(y_i-\gamma_0-\mathbf z_i^\top\boldsymbol\gamma)^2+\lambda\|\boldsymbol\gamma\|_2^2\right\},$$
+
+$$\widehat{\boldsymbol\gamma}_\lambda=(Z^\top Z+n\lambda I)^{-1}Z^\top(\mathbf y-\bar y\mathbf 1),\qquad \widehat\gamma_0=\bar y.$$
+
+No penalizamos el intercepto. La solución puede expresarse en las unidades originales:
+
+$$\widehat\beta_j=\frac{\widehat\gamma_j}{s_j},\qquad
+\widehat\beta_0=\bar y-\sum_j \widehat\beta_j\bar x_j.$$
+
+En R, `solve(A,b)` resuelve el sistema $A\gamma=b$ directamente; no hace falta calcular una inversa explícita. `scale()` centra y divide las columnas por sus desviaciones estándar. `crossprod(Z)` equivale a $Z^\top Z$. La función siguiente recibe un conjunto de entrenamiento y devuelve los coeficientes. Cada llamada recalcula medias y escalas **solo sobre sus propias filas**.
+
+```{r B-funcion-ridge}
+variables <- c("wt","hp","disp")
+ajustar_ridge <- function(datos, lambda) {
+  # as.matrix transforma las columnas seleccionadas en una matriz numérica.
+  X <- as.matrix(datos[,variables,drop=FALSE]); y <- datos$mpg
+  # Guardar las medias y desviaciones de las columnas.
+  centro <- colMeans(X); escala <- apply(X,2,sd)
+  stopifnot(all(escala>0), is.finite(lambda), lambda>=0)
+  # Z tiene predictores estandarizados; cy es la respuesta centrada.
+  Z <- scale(X,center=centro,scale=escala); cy <- y-mean(y)
+  p <- ncol(Z); n <- nrow(Z)
+  # diag(p) es la matriz identidad I de dimensión p.
+  gamma <- as.numeric(solve(crossprod(Z)+n*lambda*diag(p),crossprod(Z,cy)))
+  beta <- gamma/escala
+  b0 <- mean(y)-sum(beta*centro)
+  # Retornamos los coeficientes en las unidades originales para poder predecir.
+  list(coeficientes=setNames(c(b0,beta),c("(Intercept)",variables)),
+       gamma=gamma, centro=centro, escala=escala)
+}
+# Caso de control: lambda=0 reproduce LS si el diseño tiene rango completo.
+r0 <- ajustar_ridge(ent,0)
+error_control <- max(abs(r0$coeficientes-coef(ls)))
+stopifnot(error_control < 1e-7)
+error_control
+```
+
+**Interpretación.** La diferencia máxima respecto a LS cuando $\lambda=0$ es `r format(error_control,scientific=TRUE,digits=3)`. Este control verifica la correspondencia algebraica y el orden de los coeficientes antes de utilizar la penalización. Si $\lambda$ aumenta, la norma de los coeficientes estandarizados se contrae, aunque no necesariamente cada coeficiente individual disminuye de manera monótona. El precio de esa contracción puede ser un mayor sesgo; el beneficio potencial, una menor variabilidad.
+
+Para escoger $\lambda$ usamos validación cruzada de cuatro pliegues dentro de las 24 filas de entrenamiento. En cada pliegue seis automóviles se reservan temporalmente para validar y los otros 18 estiman los coeficientes. El criterio acordado **antes** de observar la prueba es minimizar el RMSE de las predicciones fuera de pliegue:
+
+$$\operatorname{CV}_{RMSE}(\lambda)=\sqrt{\frac{1}{24}\sum_{h=1}^{4}\sum_{i\in F_h}(y_i-\widehat y_i^{(-h)}(\lambda))^2}.$$
+
+Cada predicción se realiza con un ajuste que no ha visto su respuesta; el test de ocho automóviles no entra en este cálculo.
+
+```{r B-cv-ridge, fig.height=4.6}
+# Las filas de ent ya están en orden aleatorio fijo; rep asigna 6 a cada pliegue.
+fold <- rep(1:4,length.out=nrow(ent))
+lambdas <- c(0,10^seq(-4,1,length.out=46))
+cv_rmse <- numeric(length(lambdas))
+for(j in seq_along(lambdas)) {
+  pred_cv <- rep(NA_real_,nrow(ent))
+  for(h in 1:4) {
+    ajuste <- ajustar_ridge(ent[fold!=h,,drop=FALSE],lambdas[j])
+    # Construir el diseño de validación sin usar su respuesta para entrenar.
+    X_val <- model.matrix(terminos_pred,data=ent[fold==h,variables,drop=FALSE])
+    pred_cv[fold==h] <- as.numeric(X_val %*% ajuste$coeficientes[colnames(X_val)])
+  }
+  stopifnot(all(is.finite(pred_cv)))
+  cv_rmse[j] <- sqrt(mean((ent$mpg-pred_cv)^2))
+}
+# which.min devuelve la posición del primer valor mínimo, no el mínimo mismo.
+j_opt <- which.min(cv_rmse)
+lambda_opt <- lambdas[j_opt]
+tabla(data.frame(Lambda=lambdas, RMSE_CV=cv_rmse)[order(cv_rmse)[1:5],],
+      "Cinco mejores valores de lambda en validación interna", digits=5)
+# log10(lambda + 0.0001) permite mostrar también lambda=0 en una escala expandida.
+plot(log10(lambdas+0.0001),cv_rmse,type="b",pch=19,cex=.65,col=azul,lwd=1.5,
+     xlab="log10(lambda + 0,0001)",ylab="RMSE de validación (mpg)",main="Elegir lambda dentro del entrenamiento")
+points(log10(lambda_opt+0.0001),cv_rmse[j_opt],pch=19,col=rojo,cex=1.5)
+abline(h=cv_rmse[1],col=gris,lty=2)
+legend("topleft",c("Ridge","Mínimo de CV","LS (lambda=0)"),
+       col=c(azul,rojo,gris),lty=c(1,NA,2),pch=c(19,19,NA),bty="n",cex=.82)
+# Reajustar con las 24 filas de entrenamiento una vez elegido lambda.
+ridge <- ajustar_ridge(ent,lambda_opt)
+```
+
+**Análisis de la curva.** En la malla examinada, $\lambda$ elegido es `r format(lambda_opt,digits=5,scientific=TRUE)`; su RMSE de validación es `r fmt(cv_rmse[j_opt],3)` mpg, frente a `r fmt(cv_rmse[1],3)` con $\lambda=0$. `r if(lambda_opt==0) "La validación no favoreció regularización positiva en esta malla; Ridge coincide aquí con LS." else "La validación interna favoreció una penalización positiva; esto es evidencia para este reparto y esta malla, no una garantía sobre la prueba."` La diferencia mínima de CV puede ser pequeña en relación con su incertidumbre. No ajustaremos la penalización al observar los ocho errores de prueba.
+
+## Coeficientes y predicciones: separar ajuste de evaluación
+
+Construiremos una matriz de coeficientes con cinco columnas, en el mismo orden de predictores. `rfit()` guarda sus coeficientes con intercepto en `$coefficients`; se verificará que sus valores reproducen las predicciones de entrenamiento que devuelve Rfit. Esta estrategia evita depender de una interfaz de predicción específica de cada paquete. El producto matricial $X\widehat{\boldsymbol\beta}$ produce una predicción por fila.
+
+```{r B-coeficientes}
+# Función auxiliar: alinear los coeficientes con las columnas del diseño.
+alinear <- function(b, columnas) {
+  stopifnot(length(b)==length(columnas), all(is.finite(b)))
+  # En caso de que un paquete no nombre los coeficientes, usar su orden documentado.
+  if(is.null(names(b))) names(b) <- columnas
+  names(b)[names(b)=="Intercept"] <- "(Intercept)"
+  if(!setequal(names(b),columnas)) stop("Nombres de coeficientes y diseño no coinciden.")
+  b[columnas]
+}
+nom_coef <- colnames(X_ent)
+B <- cbind(LS=alinear(coef(ls),nom_coef),
+           LAD=alinear(coef(lad),nom_coef),
+           M=alinear(coef(huber),nom_coef),
+           NP=alinear(np$coefficients,nom_coef),
+           Ridge=alinear(ridge$coeficientes,nom_coef))
+rownames(B) <- nom_coef
+# Verificar el cálculo de las predicciones contra cada objeto de ajuste.
+stopifnot(isTRUE(all.equal(as.numeric(X_ent %*% B[,"NP"]),
+                          as.numeric(np$fitted.values), tolerance=1e-6)))
+tabla(B,"Coeficientes en las unidades originales (solo entrenamiento)",digits=4,row.names=TRUE)
+# Pasar las pendientes a efecto por una desviación estándar del predictor.
+B_std <- sweep(B[variables,,drop=FALSE],1,ridge$escala[variables],FUN="*")
+tabla(B_std,"Cambio modelado en mpg por una DE del predictor",digits=3,row.names=TRUE)
+```
+
+**Lectura estadística.** El coeficiente LS del peso (`r fmt(B["wt","LS"],3)`) y el de LAD (`r fmt(B["wt","LAD"],3)`) representan cambios parciales por mil libras, bajo sus diferentes criterios. Si se comparan pendientes de `hp` y `wt` en unidades originales, una puede parecer pequeña solo porque su unidad es diferente. La segunda tabla corrige ese problema de escala para facilitar la lectura; no determina importancia causal ni significancia. La norma de las pendientes estandarizadas es `r fmt(sqrt(sum(B_std[,"LS"]^2)),3)` en LS y `r fmt(sqrt(sum(B_std[,"Ridge"]^2)),3)` en Ridge. La norma Ridge no debe ser mayor que la LS con penalización no negativa, salvo tolerancia numérica. Las diferencias entre estimadores no implican por sí mismas superioridad predictiva.
+
+```{r B-predicciones}
+# Las matrices tienen 24 o 8 filas y 4 columnas (intercepto + 3 predictores).
+X_pru <- model.matrix(terminos_pred,data=pru[,variables,drop=FALSE])
+stopifnot(identical(colnames(X_ent),colnames(X_pru)))
+# Cada producto produce 5 columnas, una por método.
+p_ent <- X_ent %*% B
+p_pru <- X_pru %*% B
+# Agregar dos referencias simples que no dependen de los predictores.
+# La media minimiza SSE y la mediana minimiza SAE entre predictores constantes
+# sobre entrenamiento; no se calculan con las respuestas de prueba.
+mu_ent <- mean(ent$mpg); med_ent <- median(ent$mpg)
+p_ent <- cbind(Media=rep(mu_ent,nrow(ent)), Mediana=rep(med_ent,nrow(ent)),p_ent)
+p_pru <- cbind(Media=rep(mu_ent,nrow(pru)), Mediana=rep(med_ent,nrow(pru)),p_pru)
+stopifnot(all(is.finite(p_ent)),all(is.finite(p_pru)))
+tabla(data.frame(Auto=rownames(pru),Observado=pru$mpg,p_pru,check.names=FALSE),
+      "Los mismos ocho automóviles de prueba para los siete predictores", digits=2)
+```
+
+**Interpretación.** La referencia de media siempre predice `r fmt(mu_ent)` mpg, y la de mediana `r fmt(med_ent)` mpg. Estas son predicciones realmente disponibles en el momento de predecir un automóvil nuevo. Un modelo que no supera estas referencias en la métrica correspondiente puede carecer de valor predictivo adicional para ese conjunto. La primera fila (`r rownames(pru)[1]`) tiene un valor observado de `r fmt(pru$mpg[1],1)` mpg; LS predice `r fmt(p_pru[1,"LS"])` y LAD `r fmt(p_pru[1,"LAD"])`. No debemos comparar las predicciones de automóviles diferentes como si fueran errores emparejados.
+
+## Definición de las métricas de comparación
+
+Sea $\mathcal D$ el conjunto evaluado, que puede ser entrenamiento o prueba, con $m$ filas. Para cada una, $e_i=y_i-\widehat y_i$. Las métricas se calculan **en la misma escala de la respuesta**, no sobre los coeficientes ni sobre valores estandarizados de $Y$.
+
+**Error absoluto medio (MAE).**
+
+$$\operatorname{MAE}_{\mathcal D}=\frac{1}{m}\sum_{i\in\mathcal D}|e_i|.$$
+
+Mide la magnitud promedio del error en mpg. Cada mpg de error absoluto pesa lo mismo. Es natural cuando el coste crece aproximadamente en proporción al error.
+
+**Error cuadrático medio (MSE) y su raíz (RMSE).**
+
+$$\operatorname{MSE}_{\mathcal D}=\frac{1}{m}\sum_{i\in\mathcal D}e_i^2,\qquad
+\operatorname{RMSE}_{\mathcal D}=\sqrt{\operatorname{MSE}_{\mathcal D}}.$$
+
+El MSE está en mpg al cuadrado y el RMSE, en mpg. En el mismo conjunto, MSE y RMSE ordenan los métodos de la misma manera. En cambio, MAE y RMSE pueden ordenar los métodos de forma diferente. Se divide por $m$, no por $m-p-1$: esto es una pérdida empírica de predicción, no la estimación insesgada clásica de la varianza residual LS.
+
+**Sesgo medio de predicción.**
+
+$$\operatorname{ME}_{\mathcal D}=\frac{1}{m}\sum_{i\in\mathcal D}e_i.$$
+
+Positivo: subestima en promedio. Negativo: sobreestima en promedio. Un valor próximo a cero no implica errores pequeños ni garantiza ausencia de sesgo condicional. No confundir el ME de una muestra con el sesgo teórico de un estimador sobre muestras repetidas.
+
+**Error porcentual absoluto medio (MAPE).**
+
+$$\operatorname{MAPE}_{\mathcal D}=\frac{100}{m}\sum_{i\in\mathcal D}\left|\frac{e_i}{y_i}\right|.$$
+
+Permite expresar errores relativos como porcentaje. Solo lo usaremos con valores reales estrictamente positivos; cerca de cero puede ser inestable y enfatiza observaciones pequeñas. No es lo mismo que precisión porcentual ni se debe convertir automáticamente en `100 - MAPE`.
+
+**Coeficiente de determinación como métrica sobre un conjunto.**
+
+$$R^2_{\mathcal D}=1-\frac{\sum_{i\in\mathcal D}(y_i-\widehat y_i)^2}{\sum_{i\in\mathcal D}(y_i-\bar y_{\mathcal D})^2}.$$
+
+En entrenamiento coincide con el $R^2$ clásico de LS con intercepto cuando se calcula sobre las filas usadas para estimarlo. En prueba no es una fracción de varianza necesariamente no negativa. Si $R^2_{\rm prueba}<0$, el error cuadrático del modelo supera el del predictor constante igual a **la media observada de prueba**. Esa media es una referencia descriptiva, no una predicción utilizable antes de abrir el test. No confundas este $R^2$ con $\operatorname{cor}(y,\widehat y)^2$, que siempre es no negativo y puede ocultar sesgo o mala calibración.
+
+**Mejora predictiva respecto a una referencia disponible.**
+
+Para responder una pregunta operativa distinta, comparemos con la media de entrenamiento $\bar y_{\rm ent}$:
+
+$$\operatorname{Skill}_{\mathcal D}=1-\frac{\sum_{i\in\mathcal D}(y_i-\widehat y_i)^2}{\sum_{i\in\mathcal D}(y_i-\bar y_{\rm ent})^2}.$$
+
+Si Skill = 0,30, el MSE se redujo en 30 % respecto a esa referencia. Si es negativo, usar la media de entrenamiento habría producido un MSE menor. En prueba, Skill y $R^2$ pueden diferir porque los denominadores son distintos. Si un denominador vale cero, la métrica correspondiente es indefinida; no se debe forzar a cero.
+
+### Ejemplo mínimo: por qué un error grande cambia la conclusión
+
+Dos modelos tienen errores (en mpg) $(2,2,2,2)$ y $(0,0,0,6)$. El segundo acierta tres veces, pero falla mucho en la cuarta. Calculamos ambos indicadores antes de analizar los automóviles.
+
+```{r B-mini-metricas, fig.height=4.0}
+e_demo <- cbind(A=c(2,2,2,2),B=c(0,0,0,6))
+tabla(data.frame(Modelo=colnames(e_demo), MAE=colMeans(abs(e_demo)),
+                  RMSE=sqrt(colMeans(e_demo^2)),Sesgo=colMeans(e_demo)),
+      "Ejemplo didáctico de cuatro errores", digits=2)
+barplot(t(e_demo),beside=TRUE,col=c(azul,naranja),border=NA,
+        names.arg=1:4,xlab="Observación",ylab="Error (mpg)",main="Un error concentrado frente a errores uniformes",
+        legend.text=c("Modelo A","Modelo B"),args.legend=list(x="topleft",bty="n"))
+```
+
+**Solución razonada.** A tiene MAE = RMSE = 2. B tiene MAE = 1,5 y RMSE = 3. Si solo interesa el error absoluto promedio, B es mejor; si se penalizan con especial intensidad los errores grandes, A es mejor. El número de errores nulos tampoco basta para comparar métodos. Para una política de costes cuadráticos, se debe fijar RMSE/MSE como criterio antes de ver la prueba. En nuestro ejemplo principal reportaremos todas las métricas y no cambiaremos la definición para favorecer un método.
+
+## Calcular las métricas en R sin funciones opacas
+
+La función `metricas()` traduce literalmente las expresiones anteriores. `if` permite proteger las divisiones; `mean`, `sum`, `abs` y `sqrt` son operaciones sobre los vectores completos. `for` recorrerá las columnas de la matriz de predicciones. Todas las métricas reciben exactamente los mismos valores observados en el mismo orden.
+
+```{r B-funcion-metricas}
+metricas <- function(y,p,media_ent) {
+  # y contiene observados; p, predicciones del mismo conjunto y en el mismo orden.
+  stopifnot(length(y)==length(p),length(y)>0,all(is.finite(y)),all(is.finite(p)))
+  e <- y-p
+  sse <- sum(e^2)
+  sst_local <- sum((y-mean(y))^2)
+  sse_ref <- sum((y-media_ent)^2)
+  c(MAE=mean(abs(e)),
+    MSE=mean(e^2),
+    RMSE=sqrt(mean(e^2)),
+    ME=mean(e),
+    MAPE=if(all(y>0)) 100*mean(abs(e/y)) else NA_real_,
+    R2=if(sst_local>0) 1-sse/sst_local else NA_real_,
+    Skill=if(sse_ref>0) 1-sse/sse_ref else NA_real_)
+}
+evaluar <- function(y,p,media_ent) {
+  # Matriz inicialmente vacía. Cada fila recibirá las siete métricas de un método.
+  salida <- matrix(NA_real_,nrow=ncol(p),ncol=7,
+                   dimnames=list(colnames(p),names(metricas(y,p[,1],media_ent))))
+  for(j in seq_len(ncol(p))) {
+    salida[j,] <- metricas(y,p[,j],media_ent)
+  }
+  data.frame(Metodo=rownames(salida),salida,row.names=NULL,check.names=FALSE)
+}
+# Pruebas de control: una predicción perfecta produce errores cero y R²=1.
+control <- metricas(c(2,4,6),c(2,4,6),4)
+stopifnot(control["MAE"]==0,control["RMSE"]==0,control["R2"]==1,control["Skill"]==1)
+# La media de entrenamiento debe tener Skill=0 cuando el denominador es positivo.
+control_ref <- metricas(c(2,4,8),rep(4,3),4)
+stopifnot(abs(control_ref["Skill"])<1e-12)
+# La media de prueba puede ser distinta de la de entrenamiento.
+tabla(rbind(Perfecto=control,Referencia=control_ref),"Controles de la función de métricas",row.names=TRUE)
+```
+
+**Lectura.** Los controles comprueban que una predicción perfecta y la referencia constante producen los valores esperados. No prueban que los modelos sean buenos: prueban que la función de evaluación respeta las identidades elementales. Por ejemplo, el Skill de la referencia vale cero por construcción, aunque su $R^2$ de prueba puede ser negativo.
+
+```{r B-tablas-metricas}
+# Primer llamado: datos que sí participaron en el ajuste.
+m_ent <- evaluar(ent$mpg,p_ent,mu_ent)
+# Segundo llamado: predicciones con modelos ya congelados, sobre nuevas filas.
+m_pru <- evaluar(pru$mpg,p_pru,mu_ent)
+tabla(m_ent[order(m_ent$RMSE),],"Métricas de entrenamiento (24 observaciones)",digits=3)
+tabla(m_pru[order(m_pru$RMSE),],"Métricas de prueba (8 observaciones)",digits=3)
+# La brecha de generalización se calcula restando el error de entrenamiento al de prueba.
+stopifnot(identical(m_ent$Metodo,m_pru$Metodo))
+brecha <- data.frame(Metodo=m_pru$Metodo, MAE_ent=m_ent$MAE,MAE_pru=m_pru$MAE,
+                     RMSE_ent=m_ent$RMSE, RMSE_pru=m_pru$RMSE,
+                     Brecha_RMSE=m_pru$RMSE-m_ent$RMSE)
+tabla(brecha,"Comparación de ajuste y desempeño predictivo",digits=3)
+# Propiedades de los estimadores y métricas que deben verificarse numéricamente.
+stopifnot(all(m_ent$RMSE+1e-9>=m_ent$MAE),all(m_pru$RMSE+1e-9>=m_pru$MAE))
+stopifnot(m_ent$MSE[m_ent$Metodo=="LS"]<=min(m_ent$MSE)+1e-7)
+stopifnot(m_ent$MAE[m_ent$Metodo=="LAD"]<=min(m_ent$MAE)+1e-7)
+```
+
+```{r B-interpretacion-aux, echo=FALSE}
+# Seleccionar solo los cinco ajustes lineales; las dos referencias siguen visibles.
+lineales <- c("LS","LAD","M","NP","Ridge")
+m5e <- m_ent[match(lineales,m_ent$Metodo),]
+m5p <- m_pru[match(lineales,m_pru$Metodo),]
+mae_best <- m5p[which.min(m5p$MAE),]
+rmse_best <- m5p[which.min(m5p$RMSE),]
+mape_best <- m5p[which.min(m5p$MAPE),]
+ls_e <- m5e[m5e$Metodo=="LS",]; ls_p <- m5p[m5p$Metodo=="LS",]
+lad_e <- m5e[m5e$Metodo=="LAD",]; lad_p <- m5p[m5p$Metodo=="LAD",]
+ridge_p <- m5p[m5p$Metodo=="Ridge",]
+m_p <- m5p[m5p$Metodo=="M",]; np_p <- m5p[m5p$Metodo=="NP",]
+m_e <- m5e[m5e$Metodo=="M",]; np_e <- m5e[m5e$Metodo=="NP",]
+base_p <- m_pru[m_pru$Metodo=="Media",]
+base_med_p <- m_pru[m_pru$Metodo=="Mediana",]
+gap_best <- brecha$Brecha_RMSE[brecha$Metodo==rmse_best$Metodo]
+neg_r2 <- m5p$Metodo[m5p$R2<0]
+neg_skill <- m5p$Metodo[m5p$Skill<0]
+orden_rmse <- sort(m5p$RMSE)
+```
+
+### Interpretación detallada de las tablas
+
+**1. ¿Por qué LS y LAD tienen ventaja en sus propias pérdidas de ajuste?** LS obtiene RMSE de entrenamiento `r fmt(ls_e$RMSE,3)` mpg porque minimiza SSE entre los modelos con la misma forma lineal. LAD obtiene MAE de entrenamiento `r fmt(lad_e$MAE,3)` mpg porque minimiza SAE. Las dos comprobaciones del código verifican esas propiedades frente a todos los ajustes, incluidas las referencias constantes. No significa que LS siempre tenga el menor RMSE de prueba o LAD el menor MAE de prueba. El RMSE de LS en prueba es `r fmt(ls_p$RMSE,3)` y el MAE de LAD en prueba es `r fmt(lad_p$MAE,3)`: esas son cantidades que sus algoritmos no minimizaron directamente.
+
+**2. ¿Cuál método resulta más preciso para este test?** Entre los cinco modelos lineales, el menor MAE de prueba lo obtiene **`r mae_best$Metodo`** (`r fmt(mae_best$MAE,3)` mpg), mientras que el menor RMSE lo obtiene **`r rmse_best$Metodo`** (`r fmt(rmse_best$RMSE,3)` mpg). `r if(mae_best$Metodo==rmse_best$Metodo) "En este reparto coinciden los dos criterios; no es una propiedad universal." else "No coinciden: la pérdida absoluta y la cuadrática valoran de manera distinta la distribución de errores."` La diferencia de RMSE entre los dos mejores métodos es `r fmt(orden_rmse[2]-orden_rmse[1],3)` mpg. Una diferencia pequeña sobre ocho automóviles no es evidencia fuerte de superioridad poblacional. Por MAPE, el menor es `r mape_best$Metodo` (`r fmt(mape_best$MAPE,2)` %); el MAPE puede favorecer un modelo que predice mejor automóviles con `mpg` bajo porque divide por el valor observado. No se debe sumar ni promediar métricas con unidades distintas para fabricar una clasificación global.
+
+**3. ¿Los modelos aportan información respecto a predecir una constante?** La media de entrenamiento obtiene RMSE de prueba `r fmt(base_p$RMSE,3)` mpg. Frente a esta referencia, el método con menor RMSE reduce el MSE en `r fmt(100*rmse_best$Skill,2)` %. Su Skill vale `r fmt(rmse_best$Skill,3)` y su $R^2$ de prueba vale `r fmt(rmse_best$R2,3)`. Si comparamos MAE con la referencia de mediana (`r fmt(base_med_p$MAE,3)` mpg), el menor MAE lineal es `r fmt(mae_best$MAE,3)` mpg. Es importante comparar contra una referencia adecuada al objetivo. `r if(length(neg_r2)) paste("Presentan R² de prueba negativo:",paste(neg_r2,collapse=", "),"; no superaron la media observada de prueba en pérdida cuadrática.") else "Ninguno de los cinco modelos presenta R² de prueba negativo en este reparto."` `r if(length(neg_skill)) paste("No superaron la media de entrenamiento por MSE:",paste(neg_skill,collapse=", "),".") else "Todos los ajustes lineales superan la media de entrenamiento en MSE de prueba."`
+
+**4. ¿Qué aporta Ridge?** Su RMSE de prueba es `r fmt(ridge_p$RMSE,3)` frente a `r fmt(ls_p$RMSE,3)` de LS. `r if(abs(ridge_p$RMSE-ls_p$RMSE)<1e-8) "El desempeño coincide numéricamente en este reparto." else if(ridge_p$RMSE<ls_p$RMSE) "La penalización seleccionada dentro del entrenamiento también reduce el RMSE de esta prueba." else "La penalización elegida por validación no reduce el RMSE de esta prueba; eso es un resultado legítimo."` La regularización no está diseñada para minimizar el error de entrenamiento sin restricción: una pérdida interna mayor puede coexistir con una mejor generalización. No cambiamos $\lambda$ para mejorar el resultado de esta tabla.
+
+**5. ¿Qué significa la brecha?** Para `r rmse_best$Metodo`, RMSE de prueba menos RMSE de entrenamiento es `r fmt(gap_best,3)` mpg. Una brecha positiva indica mayor error en este test. Una brecha negativa puede ocurrir porque los casos de prueba resultaron más fáciles; no demuestra ausencia de sobreajuste. En este reparto, `r sum(m5p$RMSE<m5e$RMSE)` de los cinco modelos tienen RMSE de prueba menor que el de entrenamiento. Esto es compatible con una prueba pequeña y más fácil: los criterios de ajuste y la generalización se calculan sobre filas diferentes. El tamaño y la composición del test son parte de la interpretación. No aplicaremos una regla universal como «10 % de diferencia implica sobreajuste».
+
+### ¿Qué indican específicamente las salidas de M y NP?
+
+```{r B-robustez-ajuste}
+# Huber devuelve los pesos adaptativos de las últimas iteraciones del ajuste.
+tabla(data.frame(Auto=rownames(ent),Peso_Huber=as.numeric(huber$w),
+                  Residuo_Huber=as.numeric(residuals(huber)))[order(huber$w),][1:6,],
+      "Seis menores pesos finales de Huber (entrenamiento)", digits=3)
+# Dispersión de Wilcoxon no normalizada: mitad de suma de diferencias absolutas.
+# outer(e,e,"-") forma una matriz de diferencias e_i - e_j.
+# upper.tri() selecciona cada par i<j una sola vez.
+dispersion <- function(e) {
+  dif <- outer(e,e,"-")
+  sum(abs(dif[upper.tri(dif)]))/2
+}
+disp_ls <- dispersion(ent$mpg-p_ent[,"LS"])
+disp_np <- dispersion(ent$mpg-p_ent[,"NP"])
+tabla(data.frame(Metodo=c("LS","NP"),Dispersion_Wilcoxon=c(disp_ls,disp_np)),
+      "Dispersión de residuos en entrenamiento",digits=3)
+```
+
+**M de Huber.** El ajuste final tiene `r sum(huber$w < 1-1e-8)` de 24 pesos inferiores a uno y su peso mínimo es `r fmt(min(huber$w),3)`. Esto indica qué tanto redujo el peso de residuos grandes durante IRLS; no es una prueba de que debamos borrar observaciones. Con esos coeficientes, el MAE de entrenamiento es `r fmt(m_e$MAE,3)` mpg y el de prueba `r fmt(m_p$MAE,3)` mpg. Su RMSE de prueba es `r fmt(m_p$RMSE,3)` mpg. La robustez es una propiedad del criterio de estimación frente a ciertos tipos de contaminación, no una garantía de que siempre prediga mejor.
+
+**NP por rangos.** La dispersión de Wilcoxon de LS es `r fmt(disp_ls,3)` y la de NP `r fmt(disp_np,3)`. El estimador NP busca minimizar esa dispersión (salvo normalización positiva); si el optimizador converge al mínimo, no debería ser mayor que la de LS, salvo tolerancia numérica. Su MAE de entrenamiento es `r fmt(np_e$MAE,3)` mpg, el de prueba `r fmt(np_p$MAE,3)` mpg y su RMSE de prueba `r fmt(np_p$RMSE,3)` mpg. No hay contradicción si la menor dispersión no produce el menor RMSE: la función objetivo y la métrica de evaluación son distintas.
+
+**Dirección de los errores.** En prueba, Huber tiene ME = `r fmt(m_p$ME,3)` mpg y NP tiene ME = `r fmt(np_p$ME,3)` mpg; compara estos valores con los de LS (`r fmt(ls_p$ME,3)`), LAD (`r fmt(lad_p$ME,3)`) y Ridge (`r fmt(ridge_p$ME,3)`). Un valor positivo corresponde a una subestimación promedio, y uno negativo a una sobreestimación. Ninguno de estos promedios demuestra por sí solo ausencia de sesgo en toda la población. En el siguiente gráfico y en el análisis individual se comprueba qué vehículos explican estas diferencias.
+
+### Visualizar las diferencias sin ocultar la escala
+
+```{r B-grafico-metricas, fig.height=6.0}
+# Las matrices de 2 x 7 permiten comparar entrenamiento y prueba lado a lado.
+par(mfrow=c(1,2),mar=c(6.7,4.4,3.0,1))
+barplot(rbind(m_ent$MAE,m_pru$MAE),beside=TRUE,names.arg=m_ent$Metodo,
+        col=c("#80B8D4",azul),border=NA,las=2,cex.names=.85,ylab="MAE (mpg)",
+        main="Error absoluto medio",legend.text=c("Entrenamiento","Prueba"),
+        args.legend=list(x="topright",bty="n",cex=.74),
+        ylim=c(0,1.24*max(m_ent$MAE,m_pru$MAE)))
+barplot(rbind(m_ent$RMSE,m_pru$RMSE),beside=TRUE,names.arg=m_ent$Metodo,
+        col=c("#8CCAC2",verde),border=NA,las=2,cex.names=.85,ylab="RMSE (mpg)",
+        main="Raíz del error cuadrático",legend.text=c("Entrenamiento","Prueba"),
+        args.legend=list(x="topright",bty="n",cex=.74),
+        ylim=c(0,1.24*max(m_ent$RMSE,m_pru$RMSE)))
+par(mfrow=c(1,1))
+```
+
+**Análisis visual.** Las barras comienzan en cero y conservan la unidad de `mpg`. Se puede comparar entrenamiento y prueba del mismo método, pero no usar solo la altura de las barras de entrenamiento para concluir que un método generaliza. En RMSE se amplifican las observaciones con error grande. Si dos barras de prueba son casi iguales, volvemos a sus valores numéricos y a los errores por automóvil en lugar de exagerar una diferencia visual.
+
+## Analizar los errores individuales: qué hay detrás de un promedio
+
+El objetivo de esta sección es pasar de una clasificación de modelos a una explicación basada en las observaciones. Primero visualizamos calibración (observado frente a predicho); después estudiamos la magnitud, signo y concentración de errores de los mismos ocho automóviles.
+
+```{r B-observado-predicho, fig.height=6.4}
+# Un mismo rango de ambos ejes en todos los paneles permite compararlos.
+lim <- range(c(pru$mpg,p_pru[,lineales]))
+par(mfrow=c(2,3),mar=c(4,4,2.9,1))
+cols <- c(LS=azul,LAD=naranja,M=verde,NP=morado,Ridge=rojo)
+for(m in lineales) {
+  plot(pru$mpg,p_pru[,m],xlim=lim,ylim=lim,asp=1,pch=19,col=cols[m],
+       xlab="Observado (mpg)",ylab="Predicho (mpg)",main=m)
+  abline(0,1,lty=2,col=gris,lwd=1.5)
+}
+plot.new(); text(.5,.56,"Diagonal: predicción perfecta",cex=.9,col=gris)
+text(.5,.43,"Encima: sobreestima\nDebajo: subestima",cex=.82,col=gris)
+par(mfrow=c(1,1))
+```
+
+**Lectura.** Un punto encima de la diagonal tiene $\widehat y>y$ y por tanto error negativo con nuestra convención; uno debajo tiene error positivo. La distancia vertical en estas gráficas corresponde a la magnitud del error en mpg. Una nube cerca de la diagonal es deseable. Una correlación alta entre observado y predicho no garantiza cercanía a la diagonal: si todas las predicciones se desplazaran 5 mpg, la correlación podría permanecer igual mientras el error aumentaría.
+
+```{r B-errores-individuales, fig.height=5.8}
+# sweep aplica el cálculo y_i - p_ij a cada fila i y a cada método j.
+E <- sweep(p_pru[,lineales,drop=FALSE],1,pru$mpg,FUN=function(p,y)y-p)
+# Error con signo por vehículo, no valor absoluto: conserva información de dirección.
+tabla(data.frame(Auto=rownames(pru),Observado=pru$mpg,E,check.names=FALSE),
+      "Errores individuales en mpg: positivo = subestimación",digits=2)
+# Ordenar solo para visualizar; la evaluación ya se realizó con las mismas filas.
+o <- order(pru$mpg)
+par(mar=c(4.6,10.8,3.2,1.2))
+plot(range(E),c(0.7,nrow(E)+1),type="n",yaxt="n",xlab="Observado - predicho (mpg)",ylab="",
+     main="Errores de los cinco métodos por automóvil")
+axis(2,at=seq_len(nrow(E)),labels=rownames(pru)[o],las=2,cex.axis=.77)
+abline(v=0,col=gris,lty=2,lwd=1.5)
+abline(h=seq_len(nrow(E)),col="#E1E9EE",lty=1)
+for(j in seq_along(lineales)) {
+  points(E[o,j],seq_len(nrow(E))+(j-3)*.10,pch=19,col=cols[lineales[j]],cex=.92)
+}
+legend("top",legend=lineales,col=cols,pch=19,ncol=5,bty="n",cex=.79)
+par(mar=c(5.1,4.1,4.1,2.1))
+```
+
+```{r B-errores-aux, echo=FALSE}
+# El caso de máximo error absoluto de cada método y su contribución al SSE.
+casos_max <- do.call(rbind,lapply(lineales,function(m) {
+  i <- which.max(abs(E[,m]))
+  data.frame(Metodo=m,Auto=rownames(pru)[i],Observado=pru$mpg[i],
+             Predicho=p_pru[i,m],Error=E[i,m],
+             Porcentaje_SSE=if(sum(E[,m]^2)>0) 100*E[i,m]^2/sum(E[,m]^2) else NA_real_)
+}))
+peor <- casos_max[casos_max$Metodo==rmse_best$Metodo,]
+# Medida de sensibilidad: quitar el peor caso solo para ver cuánto pesa en la métrica.
+# No se usa para seleccionar ni para reportar un nuevo test oficial.
+rmse_sin <- sqrt(mean(E[rownames(pru)!=peor$Auto,rmse_best$Metodo]^2))
+```
+
+```{r B-tabla-casos}
+tabla(casos_max,"Mayor error absoluto de cada método y proporción de su SSE",digits=2)
+```
+
+**Interpretación estadística caso por caso.** En el método de menor RMSE lineal (`r rmse_best$Metodo`), el automóvil con error de mayor magnitud es `r peor$Auto`. El rendimiento observado es `r fmt(peor$Observado,2)` mpg, y la predicción `r fmt(peor$Predicho,2)` mpg. El error es `r fmt(peor$Error,2)` mpg; `r if(peor$Error>0) "el modelo subestima el rendimiento" else if(peor$Error<0) "el modelo sobreestima el rendimiento" else "el modelo acierta exactamente"`. Ese caso representa `r fmt(peor$Porcentaje_SSE,1)` % de la suma de errores cuadrados del método. Si lo excluyéramos únicamente como análisis de sensibilidad descriptiva, su RMSE pasaría de `r fmt(rmse_best$RMSE,3)` a `r fmt(rmse_sin,3)` mpg. **No es una autorización para eliminar el automóvil del test**; ambas cifras describen muestras diferentes. El RMSE oficial sigue siendo el calculado con las ocho observaciones.
+
+Revisa la última columna de la tabla para cada método. Una contribución alta muestra que un error domina gran parte del criterio cuadrático. Si un método tiene MAE favorable y RMSE desfavorable, esta tabla permite investigar si el motivo es la concentración del error en pocas observaciones. Que un método sea robusto al estimar coeficientes no impide un error de predicción grande en una fila nueva.
+
+### ¿Existe extrapolación respecto al entrenamiento?
+
+Una predicción puede ser difícil porque el automóvil se encuentra en una región de predictores poco representada. Como diagnóstico introductorio, comprobamos qué valores de prueba quedan fuera de los intervalos marginales observados en entrenamiento. Estar dentro de todos ellos no garantiza que la combinación multivariada haya sido observada antes.
+
+```{r B-rangos}
+# apply(X,2,min) calcula el mínimo de cada columna; con max, el máximo.
+liminf <- apply(ent[,variables],2,min); limsup <- apply(ent[,variables],2,max)
+fuera <- sapply(variables,function(v) pru[[v]]<liminf[v] | pru[[v]]>limsup[v])
+tabla(data.frame(Variable=variables,Min_ent=liminf,Max_ent=limsup,
+                  N_fuera_prueba=colSums(fuera)),"Rangos de predictores en entrenamiento",digits=2)
+tabla(data.frame(Auto=rownames(pru),fuera,check.names=FALSE),
+      "TRUE indica extrapolación marginal para esa variable")
+```
+
+**Análisis.** Hay `r sum(rowSums(fuera)>0)` de 8 automóviles que quedan fuera del intervalo de entrenamiento para al menos un predictor. En particular, `r peor$Auto` `r if(any(fuera[match(peor$Auto,rownames(pru)),])) "presenta extrapolación marginal en al menos una variable" else "no presenta extrapolación marginal según esta comprobación"`. Esto es una pista, no una demostración de la causa del error. También podrían intervenir variables omitidas, ruido, una forma funcional incorrecta o combinaciones poco frecuentes. En un conjunto de datos pequeño, el examen caso por caso complementa las métricas agregadas.
+
+# Integración y discusión final
+
+## Qué ha cambiado entre los dos problemas
+
+| Decisión | Series de tiempo | Regresión transversal |
+|:--|:--|:--|
+| Unidad evaluada | Mes futuro | Automóvil reservado |
+| División | Cronológica | Partición aleatoria fija |
+| Referencia | Último nivel o mismo mes del año anterior | Media y mediana de entrenamiento |
+| Información disponible | Historia hasta el origen y calendario futuro | Predictores del nuevo automóvil |
+| Control de selección | Orígenes móviles dentro del pasado | Validación interna para hiperparámetros |
+| Error | Depende del horizonte y puede estar correlacionado | Puede depender del perfil de predictores |
+| Objetivo común | Error fuera de muestra en unidades interpretables | Error fuera de muestra en unidades interpretables |
+
+**Conclusión del bloque A.** Con el origen fijado en diciembre de 1959, `r nombre_ts` obtuvo el menor RMSE de 1960, `r fmt(min(mt_ts$RMSE),2)` mil pasajeros. El experimento ilustra por qué una referencia estacional y un corte temporal son esenciales. No se puede sustituir esta evaluación por un $R^2$ de ajuste de toda la serie.
+
+**Conclusión del bloque B.** En el test fijo de automóviles, `r mae_best$Metodo` minimizó MAE entre los cinco métodos lineales y `r rmse_best$Metodo` minimizó RMSE. Estas conclusiones describen este test, no una garantía de superioridad en datos nuevos. Si el propósito fuera seleccionar un método para desplegar, habría que comparar todos los candidatos en validación interna, elegir uno sin consultar el test y evaluar una sola vez en prueba final. Si se requieren comparaciones inferenciales de pérdidas, sería necesario un diseño y tamaño adecuados que permitan estudiar la incertidumbre; no basta declarar un ganador por una diferencia pequeña.
+
+## Ejercicios breves de interpretación (con solución)
+
+**1.** En la serie mensual, ¿qué diferencia hay entre `diff(log(serie_ent), lag=12)` y `diff(log(serie_ent))`?
+
+*Solución:* la primera calcula el cambio logarítmico interanual del mismo mes; la segunda, el cambio respecto al mes inmediatamente anterior. Solo la primera elimina un patrón estacional perfectamente repetido en la escala logarítmica, bajo esa hipótesis. Ambas requieren eliminar las primeras observaciones para las que no hay rezago disponible.
+
+**2.** Supón que el método A tiene MAE = 2 mpg y RMSE = 3 mpg. B tiene MAE = 2,3 mpg y RMSE = 2,6 mpg. ¿Cuál eliges si una desviación grande tiene coste desproporcionado?
+
+*Solución:* B según RMSE (equivalentemente MSE), si ese es el criterio fijado antes de evaluar. A es mejor según pérdida absoluta. No hay una contradicción: los métodos optimizan objetivos distintos. Se debe conocer la incertidumbre y el contexto antes de afirmar una preferencia estable.
+
+**3.** Si un modelo tiene $R^2$ de entrenamiento 0,95 y $R^2$ de prueba negativo, ¿puedes concluir que es útil para predecir?
+
+*Solución:* no. El ajuste interno es alto, pero en esa prueba el SSE supera la referencia descriptiva de la media observada de prueba. Además se debe comparar con la referencia realmente disponible (media de entrenamiento) y examinar la composición del test. El signo negativo no constituye por sí mismo una demostración de sobreajuste, aunque es una señal de desempeño deficiente frente a esa referencia.
+
+**4.** Si el Ridge elegido con validación interna obtiene peor RMSE de prueba que LS, ¿debemos cambiar $\lambda$ hasta mejorar el test?
+
+*Solución:* no. Eso convierte la prueba en validación y sesga a la baja la estimación de error. El resultado debe reportarse. En un proyecto posterior se puede redefinir la estrategia utilizando entrenamiento/validación y obtener una prueba nueva que no haya participado en las decisiones.
+
+**5.** Interpreta la mejora respecto a la referencia del método con menor RMSE de nuestro ejemplo de automóviles.
+
+*Solución para esta ejecución:* `r rmse_best$Metodo` tiene Skill `r fmt(rmse_best$Skill,3)`. Esto equivale a `r fmt(100*rmse_best$Skill,2)` % de reducción del MSE respecto al predictor constante que usa la media de entrenamiento. No es una reducción porcentual de RMSE, no es porcentaje de observaciones correctas y no es una medida causal.
+
+**6.** ¿Por qué no usar directamente el R² de `summary(lm(log(y) ~ t + mes))` para compararlo con el R² del modelo aditivo de pasajeros?
+
+*Solución:* porque los dos modelos ajustan respuestas en escalas distintas. La evaluación debe regresar a miles de pasajeros y utilizar exactamente los mismos meses futuros. El RMSE/MAE en esa escala tiene significado operativo común.
+
+**7.** Supón que una empresa necesita publicar un pronóstico cada mes, no un pronóstico anual desde un solo origen. ¿Qué cambiaría?
+
+*Solución:* cambiaría el protocolo. Se evaluarían pronósticos a un paso o a los horizontes necesarios, actualizando el ajuste solo con observaciones ya disponibles en cada origen. No se mezclarían los errores de ese protocolo con los pronósticos de doce pasos desde diciembre de 1959 como si fueran comparables sin aclaración.
+
+## Controles numéricos para la práctica sin modificar la partición
+
+Los siguientes valores redondeados se obtuvieron mediante un cálculo numérico independiente a partir de copias de las dos bases estándar, con las ecuaciones y los índices fijados aquí; no proceden de una compilación de este `.Rmd` en RStudio. Sirven para contrastar los resultados al ejecutar el código en R. Si se cambia el conjunto de prueba o la malla de penalizaciones, dejan de ser comparables.
+
+| Control | Valor orientativo |
+|:--|--:|
+| AirPassengers: RMSE ingenuo estacional | 50,708 miles de pasajeros |
+| AirPassengers: RMSE aditivo | 49,479 miles de pasajeros |
+| AirPassengers: RMSE logarítmico con smearing | 40,798 miles de pasajeros |
+| mtcars: RMSE LS de entrenamiento | 2,687 mpg |
+| mtcars: RMSE LS de prueba | 1,855 mpg |
+| mtcars: lambda Ridge elegido por CV | 0,166810 |
+| mtcars: RMSE Ridge de validación interna | 3,016 mpg |
+| mtcars: RMSE Ridge de prueba | 2,102 mpg |
+
+Estos controles ilustran un resultado especialmente importante: una mejora de validación para Ridge (frente a unos 3,171 mpg con lambda cero) no implica una mejora en el test final. No se corrige el test ni se vuelve a seleccionar la penalización. Las tablas generadas por R, incluyendo LAD, M y NP, son las que se deben utilizar al interpretar los ajustes de esta ejecución. Los detalles de optimización de los métodos robustos pueden variar entre versiones.
+
+## Referencias y reproducibilidad
+
+- Birkes, D., & Dodge, Y. (1993). *Alternative Methods of Regression*. Wiley. Capítulos 3–6, 8 y 9: LS, LAD, M, NP, Ridge y comparación.
+- R Core Team. Documentación de [`AirPassengers`](https://stat.ethz.ch/R-manual/R-devel/library/datasets/html/AirPassengers.html) y [`mtcars`](https://stat.ethz.ch/R-manual/R-devel/library/datasets/html/mtcars.html). La primera remite a Box, Jenkins y Reinsel; la segunda a Henderson y Velleman (1981).
+- R Core Team. [`ts`](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/ts.html), [`decompose`](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/decompose.html), [`acf`](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/acf.html).
+- Hyndman, R. J., & Athanasopoulos, G. (2021). *Forecasting: Principles and Practice*, 3.ª ed. [Evaluación de exactitud de pronósticos](https://otexts.com/fpp3/accuracy.html) y [validación cruzada temporal](https://otexts.com/fpp3/tscv.html).
+- Duan, N. (1983). Smearing estimate: A nonparametric retransformation method. *Journal of the American Statistical Association*, 78(383), 605–610.
+- Documentación de [`quantreg::rq`](https://search.r-project.org/CRAN/refmans/quantreg/html/rq.html), [`MASS::rlm`](https://search.r-project.org/CRAN/refmans/MASS/html/rlm.html) y [`Rfit::rfit`](https://search.r-project.org/CRAN/refmans/Rfit/html/rfit.html).
+
+El documento conserva la misma partición y la misma malla de Ridge en todas las ejecuciones. Las versiones de los paquetes se registran a continuación; pequeñas diferencias numéricas de los optimizadores pueden aparecer entre versiones. Las tablas y el análisis dinámico se construyen al compilar, por lo que no dependen de salidas copiadas de una ejecución previa.
+
+```{r sesion-info}
+sessionInfo()
+```

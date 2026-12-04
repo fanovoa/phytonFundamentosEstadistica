@@ -1,0 +1,809 @@
+---
+title: "Sesión 5 · Laboratorio integral en R"
+subtitle: "Métodos Estadísticos Avanzados II · Universidad de La Sabana"
+author: "Material académico de apoyo · Sesión 5"
+date: "2026"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    theme: flatly
+    highlight: tango
+    df_print: paged
+    self_contained: true
+  pdf_document:
+    toc: true
+    number_sections: true
+    latex_engine: xelatex
+lang: es
+---
+
+<style>
+body { background:#f9fbfe; color:#18304a; font-family: "Segoe UI", Arial, sans-serif; font-size:16px; line-height:1.72; }
+h1,h2,h3,h4 { color:#123653; font-weight:730; }
+h1 {border-bottom:3px solid #18a3a5; padding-bottom:8px; }
+h2 {border-bottom:1px solid #dde8ef; padding-bottom:6px; }
+blockquote { border-left:5px solid #119ea3; background:#edf9f8; padding:12px 18px; color:#213e4f; }
+pre { white-space:pre-wrap!important; overflow-wrap:anywhere; overflow-x:auto; color:#19324a!important; background:#f2f8fa!important; border:1px solid #c4dce2; border-left:5px solid #15999b; border-radius:7px; padding:12px!important; }
+pre code { color:inherit!important; background:transparent!important; }
+pre.sourceCode, div.sourceCode pre, pre.r { color:#132c48!important; background:#edf3fd!important; border-left:5px solid #3975c6!important; }
+div.sourceCode { background:transparent!important; }
+code:not(pre code) {color:#075d65; background:#eaf4f8; padding:2px 5px; border-radius:3px;}
+table { background:white; border-collapse:collapse; }
+th { background:#d8edee; color:#142d43; }
+td,th { border:1px solid #d6e4ea!important; padding:7px 10px!important; }
+caption { color:#405c6b!important; }
+</style>
+
+> **Cómo trabajar.** Lee el planteamiento estadístico, identifica la salida esperada, ejecuta el bloque R con `Run` y escribe tu interpretación antes de pasar al siguiente. Para generar el informe completo utiliza **Knit → HTML**. **Nunca es necesario seleccionar con el cursor la salida para leerla:** el estilo de alto contraste está incorporado aquí.
+
+**Preparación de RStudio.** Instala una sola vez, en la consola de R (no durante `Knit`), los paquetes que no tengas:
+
+```r
+install.packages(c("rmarkdown", "knitr", "Rfit", "quantreg", "MASS"),
+                 repos = "https://cloud.r-project.org")
+```
+
+**Referencia y alcance.** Birkes y Dodge (1993), *Alternative Methods of Regression*, capítulo 6, pp. 111–140. Se estudia **regresión lineal por rangos**: no es lo mismo que LOESS, GAM, regresión por núcleos ni que sustituir las variables explicativas por sus rangos. Los procedimientos del curso son reproducibles con datos de `datasets`, incluidos en R.
+
+```{r configuracion-s5, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.align = "center", comment = "## ",
+                      dpi = 120)
+options(width = 95, scipen = 5)
+```
+
+# PRÁCTICA 5A · Construcción y estimación de regresión por rangos
+
+## 1. Pregunta estadística y objetivos
+
+¿Cómo estimar una relación lineal sin otorgar a los residuos enormes la penalización cuadrática de LS? La regresión NP por rangos utiliza el **orden de los residuos**, y mantiene una expresión lineal para la predicción.
+
+Al terminar podrás: (i) calcular pendientes entre pares, (ii) construir una **mediana ponderada**, (iii) conectar ese resultado con la dispersión de Jaeckel, (iv) usar `Rfit::rfit()` en un modelo múltiple, e (v) interpretar parámetros y límites del método.
+
+### Notación esencial
+
+En regresión simple:
+
+$$Y_i = \beta_0+\beta_1 x_i+\varepsilon_i,\qquad e_i(b)=y_i-bx_i.$$
+
+Para cada par $i<j$ con $x_i\neq x_j$, calculamos
+
+$$b_{ij}=\frac{y_j-y_i}{x_j-x_i},\qquad w_{ij}=|x_j-x_i|.$$
+
+La pendiente de NP es una **mediana ponderada** de $b_{ij}$ con pesos $w_{ij}$. Después se recupera el intercepto con $\widehat\beta_0=\operatorname{mediana}(y_i-\widehat\beta_1x_i)$. Esto es el estimador particular de rangos estudiado por Birkes y Dodge, y no una receta universal de todos los métodos llamados «no paramétricos».
+
+### Diccionario breve de instrucciones R
+
+| Instrucción | ¿Qué hace? | Ejemplo aplicado |
+|:--|:--|:--|
+| `<-` | Asigna el resultado de la derecha al objeto de la izquierda | `n <- 8` |
+| `c(...)` | Reúne números en un vector | `x <- c(1, 2, 3)` |
+| `data.frame(...)` | Crea una tabla: columnas de igual longitud | `data.frame(x, y)` |
+| `$` | Selecciona una columna por nombre | `datos$x` |
+| `[filas, columnas]` | Selecciona elementos o subconjuntos | `datos[1:3, ]` |
+| `nrow()` y `seq_len()` | Devuelven número de filas y una secuencia de índices | `seq_len(nrow(datos))` |
+| `combn(v,2)` | Enumera todos los pares no ordenados de elementos de `v` | `combn(1:4,2)` |
+| `order()` | Devuelve índices que ordenan un vector | `order(pendientes)` |
+| `cumsum()` | Sumas acumuladas, elemento por elemento | `cumsum(c(.2,.3,.5))` |
+| `rank()` | Posición ordenada de cada observación | `rank(c(6,2,8))` |
+| `function(...)` | Define una operación reutilizable | `f <- function(x) x^2` |
+| `model.matrix()` | Construye la matriz numérica asociada a una fórmula | Ver §5 |
+
+## 2. Activación: ocho observaciones y un valor extremo
+
+Usaremos datos **didácticos simulados** para descomponer el algoritmo; luego pasaremos a los datos reales `stackloss`. El último valor de respuesta es deliberadamente alto: lo introdujimos para observar sensibilidad, no procede de ningún estudio real.
+
+```{r s5a-datos, echo=TRUE}
+# c(...) une observaciones en el orden i = 1, ..., 8.
+x <- c(1, 2, 3, 4, 5, 6, 7, 8)
+y <- c(3.0, 5.2, 6.7, 9.4, 10.8, 12.9, 15.3, 24.0)
+
+# data.frame asigna nombres explícitos a las columnas.
+datos_ejemplo <- data.frame(x = x, y = y)
+
+# Imprimimos la tabla antes de hacer cualquier cálculo.
+print(datos_ejemplo)
+```
+
+**Qué leer:** `x` es la explicativa y `y` la respuesta. Las filas son pares observados $(x_i,y_i)$; no se calcula todavía ningún parámetro.
+
+## 3. Construimos las pendientes de todos los pares
+
+Con $n=8$ observaciones existen $\binom{8}{2}=28$ pares. `combn()` evita escribir 28 operaciones manualmente.
+
+```{r s5a-pares, echo=TRUE}
+# Cada columna de 'indices' tiene dos números de fila (i, j).
+indices <- combn(seq_len(nrow(datos_ejemplo)), 2)
+
+# Primera fila de la matriz: todos los índices i; segunda: todos los j.
+pares <- data.frame(i = indices[1, ], j = indices[2, ])
+
+# Extraemos los valores x_i, x_j, y_i, y_j siguiendo esos índices.
+pares$dx <- datos_ejemplo$x[pares$j] - datos_ejemplo$x[pares$i]
+pares$dy <- datos_ejemplo$y[pares$j] - datos_ejemplo$y[pares$i]
+
+# Como ningún dx es cero, la división de pendientes está definida.
+stopifnot(all(pares$dx != 0))
+pares$pendiente <- pares$dy / pares$dx
+
+# El peso corresponde a la distancia horizontal entre observaciones.
+pares$peso <- abs(pares$dx)
+
+# head() muestra solo las primeras filas, para facilitar la lectura.
+print(head(pares, 10))
+cat("Número total de pares:", nrow(pares), "\n")
+```
+
+**Interpretación:** una pendiente entre dos puntos no es todavía la pendiente definitiva. Cada par aporta información y su peso depende de la separación horizontal, no de $|y_j-y_i|$.
+
+## 4. Ordenamos y obtenemos la mediana ponderada
+
+**Lógica matemática.** Ordenar $b_{ij}$ de menor a mayor, normalizar los pesos para que sumen uno y buscar el punto donde su suma acumulada alcanza $0.5$.
+
+```{r s5a-pesos, echo=TRUE}
+# order() devuelve el orden de filas necesario para ordenar pendientes.
+orden <- order(pares$pendiente)
+pares_ordenados <- pares[orden, ]
+
+# Dividimos cada peso por la suma de todos los pesos positivos.
+pares_ordenados$peso_normalizado <-
+  pares_ordenados$peso / sum(pares_ordenados$peso)
+
+# Acumulamos los pesos desde la pendiente más pequeña a la mayor.
+pares_ordenados$acumulado <- cumsum(pares_ordenados$peso_normalizado)
+
+# Primera fila donde se alcanza (o supera) la mitad del peso total.
+posicion_central <- which(pares_ordenados$acumulado >= 0.5)[1]
+print(pares_ordenados[c(max(1, posicion_central - 2):
+                       min(nrow(pares_ordenados), posicion_central + 2)),
+                       c("pendiente", "peso", "peso_normalizado", "acumulado")])
+```
+
+**Qué significa la salida:** cuando `acumulado` cruza 0.5 encontramos la *posición* de la mediana ponderada. Si una suma es exactamente 0.5, cualquier punto entre las dos pendientes adyacentes minimiza la pérdida absoluta ponderada; para reproducibilidad elegimos su punto medio.
+
+```{r s5a-mediana, echo=TRUE}
+mediana_ponderada <- function(valores, pesos) {
+  # 1. Comprobaciones para evitar resultados engañosos.
+  stopifnot(length(valores) == length(pesos), length(valores) > 0,
+            all(is.finite(valores)), all(is.finite(pesos)),
+            all(pesos >= 0), sum(pesos) > 0)
+  # 2. Ordenamos, aplicando la misma permutación a los pesos.
+  o <- order(valores)
+  v <- valores[o]
+  w <- pesos[o] / sum(pesos)
+  acumulado <- cumsum(w)
+  k <- which(acumulado >= 0.5 - 1e-12)[1]
+  # 3. Caso límite: exactamente 50 % de peso a la izquierda.
+  if (abs(acumulado[k] - 0.5) < 1e-12 && k < length(v)) {
+    return((v[k] + v[k + 1]) / 2)
+  }
+  # 4. En los demás casos devolvemos la pendiente que cruza 0.5.
+  v[k]
+}
+
+beta1_np_manual <- mediana_ponderada(pares$pendiente, pares$peso)
+beta0_np_manual <- median(datos_ejemplo$y - beta1_np_manual * datos_ejemplo$x)
+cat(sprintf("Pendiente NP manual: %.4f\nIntercepto NP manual: %.4f\n",
+            beta1_np_manual, beta0_np_manual))
+```
+
+**Ecuación del modelo estimado:** $\widehat Y_i=\widehat\beta_0+\widehat\beta_1x_i$. La función `median()` calcula el intercepto *después* de estimar la pendiente, pues la dispersión por rangos no depende del intercepto.
+
+## 5. Relación con la dispersión de Jaeckel
+
+Sea $R_i(b)$ el rango del residuo $e_i(b)=y_i-bx_i$. Con puntuaciones de Wilcoxon:
+
+$$D(b)=\sum_{i=1}^n\left(R_i(b)-\frac{n+1}{2}\right)e_i(b).$$
+
+Una identidad instructiva (válida también con empates y rangos medios) es:
+
+$$D(b)=\frac12\sum_{i<j}|e_i(b)-e_j(b)|
+=\frac12\sum_{i<j}|x_j-x_i|\,|b-b_{ij}|.$$
+
+Por eso minimizar la dispersión equivale a hallar la mediana ponderada de las pendientes. **Este argumento es para regresión simple**; en múltiples predictores hay que minimizar $D(\boldsymbol\beta)$ numéricamente.
+
+```{r s5a-dispersion, echo=TRUE}
+# Evalúa D(b) mediante rangos de los residuos, sin usar Rfit.
+dispersion_rangos <- function(b, x, y) {
+  e <- y - b * x                         # residuos sin intercepto
+  n <- length(e)
+  puntuaciones <- rank(e, ties.method = "average") - (n + 1)/2
+  sum(puntuaciones * e)
+}
+
+# Comprobamos la igualdad matemática con la forma de pares.
+d_1 <- dispersion_rangos(beta1_np_manual, x, y)
+d_2 <- 0.5 * sum(pares$peso * abs(beta1_np_manual - pares$pendiente))
+print(data.frame(D_por_rangos = d_1, D_por_pares = d_2,
+                 diferencia_absoluta = abs(d_1 - d_2)))
+stopifnot(isTRUE(all.equal(d_1, d_2, tolerance = 1e-9)))
+```
+
+**Lectura de la tabla:** ambas expresiones de la dispersión deben dar el mismo valor salvo errores pequeños de redondeo; `stopifnot()` detiene la ejecución si no es así. No se está comparando una métrica de predicción, sino dos maneras equivalentes de calcular el *criterio de estimación*.
+
+```{r s5a-dispersion-grafico, fig.width=8, fig.height=4.5, echo=TRUE}
+# Dibujamos D(b) para muchos candidatos de pendiente.
+b_grid <- seq(min(pares$pendiente), max(pares$pendiente), length.out = 300)
+d_grid <- vapply(b_grid, dispersion_rangos, numeric(1), x = x, y = y)
+plot(b_grid, d_grid, type = "l", lwd = 3, col = "#155DA6",
+     xlab = "Pendiente candidata b", ylab = "Dispersión de Jaeckel D(b)",
+     main = "El mínimo coincide con la mediana ponderada")
+abline(v = beta1_np_manual, col = "#E97D31", lwd = 2, lty = 2)
+points(beta1_np_manual, d_1, pch = 19, col = "#E97D31", cex = 1.2)
+```
+
+**Interpretación:** la función por rangos es convexa pero puede tener quiebres. La optimización no exige que $D$ tenga una derivada en todos los puntos.
+
+## 6. `Rfit::rfit()` confirma el método
+
+`Rfit::rfit()` recibe una fórmula de R (`y ~ x`) y construye las pendientes mediante la minimización de dispersión. El paquete utiliza por defecto puntuaciones de Wilcoxon; `TAU="N"` evita aquí estimar una escala inferencial sobre una muestra simulada muy pequeña.
+
+```{r s5a-rfit-simple, echo=TRUE}
+# Comparamos una regresión LS con el ajuste por rangos.
+modelo_ls_simple <- stats::lm(y ~ x, data = datos_ejemplo)
+modelo_np_simple <- Rfit::rfit(y ~ x, data = datos_ejemplo, TAU = "N")
+
+comparacion_simple <- data.frame(
+  Metodo = c("LS", "NP manual", "NP (Rfit)"),
+  Intercepto = c(unname(coef(modelo_ls_simple)[1]), beta0_np_manual,
+                unname(coef(modelo_np_simple)[1])),
+  Pendiente = c(unname(coef(modelo_ls_simple)[2]), beta1_np_manual,
+                unname(coef(modelo_np_simple)[2]))
+)
+print(round(comparacion_simple[c("Intercepto", "Pendiente")], 5))
+print(comparacion_simple$Metodo)
+```
+
+**Interpretación estadística:** LS reduce residuos cuadráticos; NP minimiza una medida de dispersión de diferencias entre residuos. La diferencia no se debe a que RFit «corrija» LS: se están optimizando **criterios distintos**. En este ejemplo, el valor extremo es deliberado.
+
+```{r s5a-rectas, fig.width=8, fig.height=5, echo=TRUE}
+plot(y ~ x, data = datos_ejemplo, pch = 19, cex = 1.3, col = "#155DA6",
+     xlab = "Variable explicativa x", ylab = "Respuesta y",
+     main = "Regresión simple: LS frente a NP")
+abline(modelo_ls_simple, col = "#E0752E", lwd = 3, lty = 2)
+abline(a = beta0_np_manual, b = beta1_np_manual, col = "#119995", lwd = 3)
+legend("topleft", legend = c("LS", "NP por rangos"),
+       col = c("#E0752E", "#119995"), lwd = 3, lty = c(2,1), bty = "n")
+```
+
+## 7. De regresión simple a regresión múltiple
+
+Pasamos a `stackloss`, una base real incluida en R. Su respuesta `stack.loss` es la pérdida de amoníaco en un proceso industrial; las explicativas son flujo de aire, temperatura del agua y concentración de ácido. **No confundas correlación con causalidad**: un coeficiente es una relación ajustada, no una intervención experimental.
+
+$$\text{stack.loss}_i=\beta_0+\beta_1\,\text{Air.Flow}_i+\beta_2\,\text{Water.Temp}_i+\beta_3\,\text{Acid.Conc.}_i+\varepsilon_i.$$
+
+En múltiples predictores definimos $e_i(\boldsymbol b)=y_i-\boldsymbol x_i^\top\boldsymbol b$ y minimizamos $D(\boldsymbol b)=\sum_i [R_i(\boldsymbol b)-(n+1)/2]e_i(\boldsymbol b)$. El intercepto se estima luego con una mediana de residuos parciales, usando el ajuste predeterminado de `rfit`.
+
+```{r s5a-datos-reales, echo=TRUE}
+data("stackloss", package = "datasets")
+cat("Observaciones:", nrow(stackloss), " Variables:", ncol(stackloss), "\n")
+print(head(stackloss, 6))
+print(summary(stackloss))
+```
+
+**Qué leer:** `summary()` describe mínimo, cuartiles, mediana, media y máximo de cada variable. La presencia de 21 observaciones aconseja prudencia al interpretar errores estándar y evidencia de significación.
+
+```{r s5a-formula, echo=TRUE}
+# Una fórmula no ajusta nada: solo especifica qué se modela con qué.
+formula_np <- stack.loss ~ Air.Flow + Water.Temp + Acid.Conc.
+print(formula_np)
+
+# terms() identifica las variables de la fórmula; model.matrix() crea
+# una columna de 1 para el intercepto y otra por cada explicativa.
+X_diseno <- model.matrix(formula_np, data = stackloss)
+print(head(X_diseno, 4))
+cat("Dimensiones de la matriz X:", paste(dim(X_diseno), collapse = " x "), "\n")
+```
+
+**Explicación matemática:** la matriz tiene 21 filas y cuatro columnas; cada fila es $(1,x_{i1},x_{i2},x_{i3})$. Si $\widehat\boldsymbol\beta$ tiene cuatro componentes, la predicción es $\widehat{\boldsymbol y}=X\widehat{\boldsymbol\beta}$.
+
+```{r s5a-ajuste-multiple, echo=TRUE}
+# Usamos la minimización por rangos; los parámetros tienen unidades
+# de 'stack.loss' por unidad de cada variable explicativa.
+modelo_np_stackloss <- Rfit::rfit(formula_np, data = stackloss)
+print(coef(modelo_np_stackloss))
+print(summary(modelo_np_stackloss))
+```
+
+**Cómo interpretar `summary()`:** el signo de cada pendiente indica una asociación parcial manteniendo constantes las otras explicativas. Un intervalo o prueba de hipótesis depende de supuestos y aproximaciones sobre el mecanismo de error; **NP no significa ausencia de supuestos**. El resumen de `Rfit` utiliza una estimación de escala $\tau$ para la inferencia, distinta de la desviación típica habitual de LS.
+
+### Una iteración didáctica del algoritmo de Birkes y Dodge
+
+La sección 6.6 del libro propone una actualización de pendientes múltiples. Es importante distinguir **mostrar una iteración del algoritmo matemático** de reconstruir toda la implementación interna de `Rfit`, que puede utilizar rutinas numéricas diferentes.
+
+Partimos de pendientes iniciales $\boldsymbol b^{(0)}$ (por ejemplo, LS). Calculamos residuos $z_i=y_i-\mathbf x_i^\top\boldsymbol b^{(0)}$, puntuaciones $u_i=\operatorname{rango}(z_i)-(n+1)/2$, una dirección $\boldsymbol d=(X_c^\top X_c)^{-1}X_c^\top\boldsymbol u$, y números $w_i=\mathbf x_i^\top\boldsymbol d$. Para movernos desde $\boldsymbol b^{(0)}$ en la dirección $\boldsymbol d$, obtenemos un paso $t$ como mediana ponderada de $(z_j-z_i)/(w_j-w_i)$, con pesos $|w_j-w_i|$. Así, $\boldsymbol b^{(1)}=\boldsymbol b^{(0)}+t\boldsymbol d$.
+
+```{r s5a-iteracion-np, echo=TRUE}
+# 1. Matriz de SOLO las explicativas: eliminamos la columna del intercepto.
+X_np <- model.matrix(formula_np, data = stackloss)[, -1, drop = FALSE]
+y_np <- stackloss$stack.loss
+
+# 2. Pendientes iniciales del método LS; [-1] retira el intercepto.
+b_inicial <- coef(lm(formula_np, data = stackloss))[-1]
+
+# 3. Residuos parciales z = y - X b y sus puntuaciones lineales de Wilcoxon.
+z <- y_np - as.numeric(X_np %*% b_inicial)
+u <- rank(z, ties.method = "average") - (length(z) + 1) / 2
+
+# 4. Centrar X; crossprod(A,B) significa t(A) %*% B.
+X_c <- scale(X_np, center = TRUE, scale = FALSE)
+d <- solve(crossprod(X_c), crossprod(X_c, u))
+
+# 5. Proyectar observaciones sobre la dirección d.
+w <- as.numeric(X_np %*% d)
+pares_iter <- combn(seq_along(w), 2)
+i <- pares_iter[1, ]
+j <- pares_iter[2, ]
+dw <- w[j] - w[i]
+dz <- z[j] - z[i]
+validos <- abs(dw) > 1e-10            # evitar una división por cero
+stopifnot(any(validos))
+
+# 6. El paso es otra mediana ponderada, ahora de pendientes dz/dw.
+paso <- mediana_ponderada(dz[validos] / dw[validos],
+                         abs(dw[validos]))
+b_nuevo <- b_inicial + paso * as.numeric(d)
+
+# 7. Comparar la dispersión antes y después de esta única actualización.
+D_multiple <- function(b, X, y) {
+  e <- y - as.numeric(X %*% b)
+  sum((rank(e, ties.method = "average") - (length(e) + 1)/2) * e)
+}
+resumen_iteracion <- data.frame(
+  Variable = names(b_inicial),
+  Antes_LS = as.numeric(b_inicial),
+  Despues_una_iteracion = as.numeric(b_nuevo)
+)
+print(resumen_iteracion)
+print(data.frame(D_inicial = D_multiple(b_inicial, X_np, y_np),
+                 D_despues = D_multiple(b_nuevo, X_np, y_np)))
+stopifnot(D_multiple(b_nuevo, X_np, y_np) <=
+            D_multiple(b_inicial, X_np, y_np) + 1e-7)
+```
+
+**Interpretación:** si `D_despues` es menor o igual que `D_inicial`, se verificó que el paso redujo la dispersión en esa dirección. **No** se afirma haber encontrado el mínimo global después de una sola iteración. `crossprod()`, `solve()` y `%*%` están realizando operaciones del álgebra lineal de la fórmula, no operaciones arbitrarias de programación.
+
+## 8. Predicciones: entender `model.matrix()` y `%*%`
+
+La operación `%*%` es **multiplicación matricial**, no multiplicación elemento a elemento. Esta versión explícita sirve incluso si el objeto `rfit` no implementa el mismo método `predict()` que `lm`.
+
+```{r s5a-predicciones, echo=TRUE}
+# Usamos nuevos datos con exactamente los nombres originales.
+nuevos <- data.frame(Air.Flow = c(55, 60),
+                     Water.Temp = c(20, 22),
+                     Acid.Conc. = c(85, 90))
+
+# delete.response() retira la variable y de la fórmula; solo hacen falta X.
+# model.matrix() genera en el mismo orden las columnas (1, x1, x2, x3).
+X_nuevo <- model.matrix(delete.response(terms(formula_np)), data = nuevos)
+
+# Coeficientes estimados, incluyendo el intercepto.
+b_np <- coef(modelo_np_stackloss)
+
+# Comprobamos que la posición y los nombres de columnas coinciden.
+stopifnot(all(names(b_np) %in% colnames(X_nuevo)))
+
+# [, names(b_np), drop=FALSE] preserva la estructura de matriz.
+X_nuevo <- X_nuevo[, names(b_np), drop = FALSE]
+predicciones_np <- as.numeric(X_nuevo %*% b_np)
+print(data.frame(nuevos, Prediccion_NP = round(predicciones_np, 3)))
+```
+
+**Interpretación:** estas son predicciones del nivel esperado por el modelo de ubicación lineal en las unidades de `stack.loss`. No son intervalos de predicción. Pueden extrapolar si la combinación de predictores no aparece en los datos originales; examina siempre ese riesgo.
+
+## 9. Residuos y diagnóstico inicial
+
+```{r s5a-diagnostico, fig.width=8, fig.height=4.5, echo=TRUE}
+res_np <- residuals(modelo_np_stackloss)
+ajust_np <- fitted(modelo_np_stackloss)
+plot(ajust_np, res_np, pch = 19, col = "#1568A0",
+     xlab = "Valores ajustados NP", ylab = "Residuos NP",
+     main = "Diagnóstico exploratorio: residuos frente a ajuste")
+abline(h = 0, col = "#D76F3A", lty = 2, lwd = 2)
+cat("Mediana de residuos NP:", round(median(res_np), 5), "\n")
+```
+
+**Qué observar:** patrones en abanico sugieren heterocedasticidad; curvaturas sugieren mala forma funcional; un residuo muy grande requiere investigación. Este gráfico es exploratorio y **no verifica por sí solo** independencia ni homocedasticidad.
+
+## 10. Ejercicios de aprendizaje (responde antes de ver la guía docente)
+
+1. Explica por qué las pendientes entre pares con $x_i=x_j$ no se calculan.
+2. Deriva la identidad $D(b)=\tfrac12\sum_{i<j}|e_i(b)-e_j(b)|$ a partir de los rangos.
+3. ¿Por qué el intercepto no aparece en la minimización de $D(b)$?
+4. Elige dos filas de `stackloss` y calcula a mano su pendiente respecto de `Air.Flow`. ¿Basta esa pendiente para un ajuste múltiple?
+5. Cambia el último $y$ simulado de 24 a 40 y observa cuánto varían LS y NP. Identifica el tipo de contaminación.
+
+```{r s5a-ejercicio-variacion, eval=FALSE, echo=TRUE}
+# PISTA PARA EL EJERCICIO 5 (desactivado para no alterar la práctica):
+# datos_modificados <- datos_ejemplo
+# datos_modificados$y[8] <- 40
+# modelo_ls_nuevo <- lm(y ~ x, data = datos_modificados)
+# modelo_np_nuevo <- Rfit::rfit(y ~ x, data = datos_modificados, TAU="N")
+# coef(modelo_ls_nuevo)
+# coef(modelo_np_nuevo)
+```
+
+**Conclusión de 5A.** La regresión por rangos mantiene la estructura lineal, pero estima pendientes minimizando una dispersión que utiliza el orden de los residuos; su origen conceptual puede verse directamente en las pendientes entre pares.
+
+
+---
+
+# PRÁCTICA 5B · Comparar LS, LAD, Huber y NP
+
+## 1. Objetivo y reglas de comparación
+
+Queremos responder: **¿qué método ajusta mejor, cuál predice mejor y cuál cambia menos ante una respuesta atípica?** Son preguntas diferentes. Para compararlos de manera justa usaremos **la misma fórmula, los mismos conjuntos de datos y los mismos índices de validación**.
+
+Repaso de funciones objetivo, donde $e_i(\boldsymbol\beta)=y_i-\widehat y_i$:
+
+| Método | Criterio | R | Idea del algoritmo |
+|:--|:--|:--|:--|
+| LS | $\sum_i e_i^2$ | `lm()` | Álgebra lineal; habitualmente QR |
+| LAD | $\sum_i |e_i|$ | `quantreg::rq(tau=.5)` | Optimización $L_1$, algoritmo de Barrodale–Roberts por defecto |
+| M de Huber | $\sum_i\rho_k(e_i/s)$ | `MASS::rlm(psi=psi.huber)` | Mínimos cuadrados ponderados iterativos (IRLS) |
+| NP | $\sum_i [R_i-(n+1)/2]e_i$ | `Rfit::rfit()` | Minimización de dispersión de Jaeckel |
+
+### Breve recuento algorítmico
+
+**LAD:** introducimos variables $u_i\geq0$ sujetas a $-u_i\leq y_i-\mathbf x_i^\top\boldsymbol\beta\leq u_i$. Minimizar $\sum u_i$ equivale a minimizar los valores absolutos; así surge un problema de programación lineal. El método `br` de `quantreg` es una variante del algoritmo de Barrodale–Roberts.
+
+**Huber:** para residuo estandarizado $u=e/s$, $\rho_k(u)=\tfrac12u^2$ si $|u|\leq k$ y $k|u|-\tfrac12k^2$ si $|u|>k$. La puntuación es $\psi_k(u)=\min(k,\max(-k,u))$ y el peso IRLS es $w(u)=\psi_k(u)/u=\min(1,k/|u|)$ para $u\neq0$; en cero vale uno. En `rlm` la escala $s$ se estima y puede actualizarse.
+
+**NP:** calcular residuos, ordenarlos, asignar puntuaciones de Wilcoxon $a(R_i)=R_i-(n+1)/2$ y buscar coeficientes que reduzcan la dispersión. Para un solo predictor la solución se obtiene por mediana ponderada de pendientes; para varios, mediante optimización numérica. El intercepto se calcula después como mediana de residuos parciales.
+
+**Cuidado:** M de Huber y NP tienden a reducir la influencia de valores extremos *verticales*, pero ninguno ofrece inmunidad automática a valores extremos de alta influencia en $X$.
+
+### R necesario para esta parte
+
+`lapply(lista, f)` aplica una función a cada elemento de una lista; `sapply()` intenta simplificar resultados; `tryCatch()` intercepta errores sin detener todo el análisis; `set.seed()` hace repetible el sorteo; `which.max()` devuelve la posición de un máximo; `drop=FALSE` impide que una matriz de una columna se convierta en vector.
+
+```{r s5b-preparacion, echo=TRUE}
+# Evitamos instalaciones automáticas que interrumpirían el proceso Knit.
+necesarios <- c("MASS", "quantreg", "Rfit", "knitr")
+faltantes <- necesarios[!vapply(necesarios, requireNamespace,
+                                logical(1), quietly = TRUE)]
+if (length(faltantes)) {
+  stop("Instala antes de compilar: ", paste(faltantes, collapse = ", "))
+}
+data("stackloss", package = "datasets")
+
+# Mismo modelo lineal para los cuatro métodos.
+formula_4 <- stack.loss ~ Air.Flow + Water.Temp + Acid.Conc.
+print(formula_4)
+cat("Número de observaciones:", nrow(stackloss), "\n")
+```
+
+## 2. Entrenar cuatro estimadores con los mismos datos
+
+```{r s5b-estimar, echo=TRUE}
+# Una función reúne cuatro ajustes distintos; se aplica luego también
+# al muestreo LOOCV y a LifeCycleSavings.
+ajustar_cuatro <- function(datos, formula) {
+  list(
+    LS = stats::lm(formula, data = datos),
+    LAD = quantreg::rq(formula, data = datos, tau = 0.5, method = "br"),
+    M = MASS::rlm(formula, data = datos, method = "M",
+                  psi = MASS::psi.huber, maxit = 100),
+    NP = Rfit::rfit(formula, data = datos)
+  )
+}
+
+modelos <- ajustar_cuatro(stackloss, formula_4)
+print(names(modelos))
+```
+
+**Qué hizo R:** `list()` guarda objetos de clases diferentes bajo nombres comparables. Cada objeto contiene estimaciones propias, pero las variables de entrada y la respuesta son idénticas.
+
+```{r s5b-coeficientes, echo=TRUE}
+# coef() extrae los parámetros estimados de cada objeto.
+coeficientes_4 <- sapply(modelos, coef)
+print(round(coeficientes_4, 4))
+```
+
+**Interpretación:** cada fila corresponde a un coeficiente (intercepto o predictor) y cada columna a un procedimiento. Por ejemplo, la pendiente de `Air.Flow` expresa el cambio en `stack.loss` por unidad de flujo de aire **manteniendo las otras variables constantes**. Si los coeficientes varían, cambia la función de pérdida, no la fórmula.
+
+### 2.1. ¿Cómo leer los resúmenes?
+
+```{r s5b-resumenes, echo=TRUE}
+cat("\n==== MÍNIMOS CUADRADOS ===\n")
+print(summary(modelos$LS))
+cat("\n==== LAD, MEDIANA CONDICIONAL ===\n")
+print(summary(modelos$LAD))
+cat("\n==== M DE HUBER ===\n")
+print(summary(modelos$M))
+cat("\n==== NP POR RANGOS ===\n")
+print(summary(modelos$NP))
+```
+
+**Lectura de una salida:** el coeficiente indica dirección y magnitud ajustada; su error estándar cuantifica incertidumbre bajo los supuestos del procedimiento. **No compares mecánicamente** p-valores de distintos resúmenes: los cuatro modelos usan criterios y aproximaciones de inferencia diferentes, y aquí $n=21$.
+
+### 2.2. Los pesos de Huber no son números mágicos
+
+```{r s5b-pesos-huber, echo=TRUE}
+# Los pesos de MASS::rlm se asocian con cada observación de entrenamiento.
+pesos_huber <- modelos$M$w
+residuos_huber <- residuals(modelos$M)
+tabla_pesos <- data.frame(
+  fila = seq_along(pesos_huber),
+  residuo = round(residuos_huber, 3),
+  peso = round(pesos_huber, 3)
+)
+print(head(tabla_pesos[order(tabla_pesos$peso), ], 8))
+```
+
+**Interpretación:** los pesos pequeños indican observaciones relativamente menos influyentes en las iteraciones de Huber; no son probabilidades, ni prueban que esas filas estén «equivocadas». Su valor depende del residuo estandarizado y de la escala estimada.
+
+## 3. Predicciones comparables y métricas de ajuste
+
+`Rfit::rfit()` no debe tratarse automáticamente como si fuera un objeto `lm`. Construimos una función única para predecir mediante $\widehat{\boldsymbol y}=X\widehat{\boldsymbol\beta}$; así comprobamos explícitamente los nombres de cada coeficiente.
+
+```{r s5b-funciones-prediccion, echo=TRUE}
+predecir_lineal <- function(modelo, formula, datos_nuevos) {
+  # 1. Construir la matriz de diseño sin exigir la variable respuesta.
+  X <- model.matrix(delete.response(terms(formula)), data = datos_nuevos)
+  # 2. Obtener coeficientes, incluidos los de Rfit.
+  b <- coef(modelo)
+  # 3. Exigir que todos los coeficientes tengan columna asociada.
+  stopifnot(all(names(b) %in% colnames(X)))
+  X <- X[, names(b), drop = FALSE]
+  # 4. Multiplicación matricial y conversión a vector ordinario.
+  as.numeric(X %*% b)
+}
+
+metricas <- function(real, predicho) {
+  # MAE: promedio de distancias absolutas (misma unidad de Y).
+  mae <- mean(abs(real - predicho))
+  # RMSE: raíz de error cuadrático medio (penaliza más los grandes).
+  rmse <- sqrt(mean((real - predicho)^2))
+  c(MAE = mae, RMSE = rmse)
+}
+
+# Prueba de la función con LS: debe coincidir con predict.lm().
+prueba_manual <- predecir_lineal(modelos$LS, formula_4, stackloss)
+stopifnot(isTRUE(all.equal(prueba_manual,
+                           as.numeric(predict(modelos$LS)), tolerance = 1e-7)))
+```
+
+**Nota:** MAE y RMSE son medidas de error de **predicción de Y**. La dispersión NP es otro criterio de estimación; no se debe reportar como si fuera RMSE. No usamos MAPE porque puede ser problemático con respuestas cercanas a cero.
+
+```{r s5b-ajuste-interno, echo=TRUE}
+y_real <- stackloss$stack.loss
+pred_entrenamiento <- lapply(modelos, predecir_lineal,
+                            formula = formula_4, datos_nuevos = stackloss)
+
+tabla_entrenamiento <- data.frame(
+  Metodo = names(modelos),
+  do.call(rbind, lapply(pred_entrenamiento, function(p) metricas(y_real, p))),
+  row.names = NULL
+)
+print(tabla_entrenamiento)
+```
+
+**Interpretación fundamental:** estos errores describen **ajuste interno**, porque cada observación se usó para estimar el modelo y evaluar su predicción. No constituyen evidencia independiente de desempeño fuera de muestra.
+
+```{r s5b-residuos-grafico, fig.width=9, fig.height=4.8, echo=TRUE}
+# Dibujamos residuos frente a valores ajustados, un panel por método.
+par(mfrow = c(2, 2), mar = c(4, 4, 2, 1))
+for (nombre in names(modelos)) {
+  p <- pred_entrenamiento[[nombre]]
+  plot(p, y_real - p, pch = 19, col = "#156C9E",
+       xlab = "Ajustado", ylab = "Residuo",
+       main = paste("Residuos:", nombre))
+  abline(h = 0, col = "#CE7041", lwd = 2, lty = 2)
+}
+par(mfrow = c(1, 1))
+```
+
+**Qué observar:** amplitud de los residuos, agrupamientos, cambios de dispersión. No atribuyas automáticamente causalidad o normalidad a ningún patrón.
+
+## 4. Validación cruzada LOOCV: una predicción realmente dejada fuera
+
+Como `stackloss` tiene 21 observaciones, utilizaremos *leave-one-out cross-validation* (LOOCV): en cada iteración entrenamos con 20 filas y predecimos la fila restante. Las 21 predicciones combinadas **no utilizan la respuesta de la propia fila al ajustar su modelo**.
+
+El algoritmo repite cuatro ajustes por cada fila; por ello puede tardar un poco, especialmente NP. No confundas el coste computacional con falta de convergencia.
+
+```{r s5b-funcion-loocv, echo=TRUE}
+# Ajustar un solo método facilita capturar fallos de forma transparente.
+ajustar_uno <- function(nombre, formula, datos) {
+  switch(nombre,
+    LS = stats::lm(formula, data = datos),
+    LAD = quantreg::rq(formula, data = datos, tau = 0.5, method = "br"),
+    M = MASS::rlm(formula, data = datos, method = "M",
+                  psi = MASS::psi.huber, maxit = 100),
+    NP = Rfit::rfit(formula, data = datos),
+    stop("Nombre de método desconocido: ", nombre)
+  )
+}
+
+loocv_cuatro <- function(datos, formula) {
+  n <- nrow(datos)
+  nombres <- c("LS", "LAD", "M", "NP")
+  respuestas <- model.response(model.frame(formula, data = datos))
+  pred <- matrix(NA_real_, nrow = n, ncol = length(nombres),
+                 dimnames = list(NULL, nombres))
+  fallos <- character()
+  for (i in seq_len(n)) {
+    # [-i, ] excluye exactamente la fila i; drop=FALSE mantiene data.frame.
+    entrenamiento <- datos[-i, , drop = FALSE]
+    prueba <- datos[i, , drop = FALSE]
+    for (nombre in nombres) {
+      intento <- tryCatch({
+        m <- ajustar_uno(nombre, formula, entrenamiento)
+        predecir_lineal(m, formula, prueba)[1]
+      }, error = function(e) {
+        fallos <<- c(fallos, paste("Fila", i, nombre, conditionMessage(e)))
+        NA_real_
+      })
+      pred[i, nombre] <- intento
+    }
+  }
+  # El error no se calcula parcialmente: un fallo deja NA en esa métrica.
+  tabla <- do.call(rbind, lapply(nombres, function(nombre) {
+    p <- pred[, nombre]
+    valido <- all(is.finite(p))
+    vals <- if (valido) metricas(respuestas, p) else c(MAE=NA, RMSE=NA)
+    data.frame(Metodo = nombre, Pliegues_validos = sum(is.finite(p)),
+               MAE = unname(vals["MAE"]), RMSE = unname(vals["RMSE"]))
+  }))
+  list(predicciones = pred, resumen = tabla, fallos = fallos)
+}
+```
+
+**Cómo leer el `for`:** `i` es la fila que se deja fuera, y `nombre` identifica el algoritmo. Si un ajuste falla, `tryCatch()` registra el error; el informe lo muestra, **no inventa ni sustituye silenciosamente** una predicción.
+
+```{r s5b-loocv-ejecutar, echo=TRUE}
+resultado_loocv <- loocv_cuatro(stackloss, formula_4)
+print(resultado_loocv$resumen)
+if (length(resultado_loocv$fallos)) {
+  cat("\nATENCIÓN: ajustes que fallaron durante LOOCV:\n")
+  print(resultado_loocv$fallos)
+}
+```
+
+**Interpretación:** compara MAE LOOCV con MAE de entrenamiento, pero evita afirmar que un único ganador es universal. La muestra es pequeña y las diferencias pueden ser inestables. Si hay menos de 21 pliegues válidos, no comparemos esa métrica sin resolver los fallos.
+
+```{r s5b-grafico-loocv, fig.width=8, fig.height=4.3, echo=TRUE}
+if (all(is.finite(resultado_loocv$resumen$MAE))) {
+  vals <- resultado_loocv$resumen$MAE
+  barplot(vals, names.arg = resultado_loocv$resumen$Metodo,
+          col = c("#2B66A3", "#26A69A", "#E5A14D", "#8B74C7"),
+          main = "MAE en validación dejando una observación fuera",
+          ylab = "MAE LOOCV", ylim = c(0, max(vals) * 1.25))
+} else {
+  cat("No se grafica LOOCV hasta resolver los pliegues fallidos.\n")
+}
+```
+
+## 5. Experimento de robustez: perturbamos solo una respuesta
+
+No modificamos las explicativas. Copiamos el conjunto original y sumamos 25 unidades de respuesta a **una fila**. Esto es **contaminación vertical**, no un valor extremo de alta influencia en X. Compararemos cambios en coeficientes y predicciones de los cuatro métodos.
+
+```{r s5b-contaminar, echo=TRUE}
+datos_contaminados <- stackloss
+fila_alterada <- which.max(stackloss$stack.loss)
+cambio <- 25
+valor_antes <- datos_contaminados$stack.loss[fila_alterada]
+datos_contaminados$stack.loss[fila_alterada] <- valor_antes + cambio
+
+print(data.frame(fila = fila_alterada, antes = valor_antes,
+                 despues = datos_contaminados$stack.loss[fila_alterada]))
+
+# Reestimamos desde cero: ¡no es una modificación de los modelos existentes!
+modelos_contaminados <- ajustar_cuatro(datos_contaminados, formula_4)
+```
+
+```{r s5b-cambios-coef, echo=TRUE}
+# Norma euclídea de la diferencia entre vectores de coeficientes.
+# Se utiliza para comparar desplazamientos de un método consigo mismo;
+# las variables tienen unidades diferentes, por lo que se interpreta con cautela.
+cambios_b <- sapply(names(modelos), function(nombre) {
+  b0 <- coef(modelos[[nombre]])
+  b1 <- coef(modelos_contaminados[[nombre]])
+  sqrt(sum((b1 - b0)^2))
+})
+print(data.frame(Metodo = names(cambios_b),
+                 Cambio_norma_coeficientes = round(as.numeric(cambios_b), 4)))
+```
+
+**Interpretación:** un cambio pequeño indica estabilidad relativa de ese estimador en esta perturbación, pero la norma combina coeficientes con unidades distintas. Por eso también examinamos **cuánto cambian las predicciones en las mismas filas originales**.
+
+```{r s5b-sensibilidad-pred, echo=TRUE}
+# Evaluamos ambos modelos sobre X originales, sin cambiar los predictores.
+# No son observaciones nuevas: es una medida de sensibilidad, NO prueba.
+sensibilidad <- sapply(names(modelos), function(nombre) {
+  p0 <- predecir_lineal(modelos[[nombre]], formula_4, stackloss)
+  p1 <- predecir_lineal(modelos_contaminados[[nombre]], formula_4, stackloss)
+  mean(abs(p1 - p0))
+})
+print(data.frame(Metodo = names(sensibilidad),
+                 Cambio_medio_predicciones = round(as.numeric(sensibilidad), 4)))
+```
+
+```{r s5b-sensibilidad-grafico, fig.width=8, fig.height=4.5, echo=TRUE}
+barplot(sensibilidad, col = c("#2B66A3", "#26A69A", "#E5A14D", "#8B74C7"),
+        ylab = "Cambio medio absoluto de predicción",
+        main = "Sensibilidad a una respuesta contaminada")
+```
+
+**Discusión:** no supongas que NP siempre gana; depende de la geometría de X, la localización de la fila perturbada y el criterio de comparación. El experimento es una demostración controlada, no una prueba de superioridad general.
+
+## 6. Segundo caso real: ahorro nacional (`LifeCycleSavings`)
+
+Aquí $Y=\text{sr}$ es una tasa de ahorro y las explicativas son `pop15`, `pop75`, `dpi` y `ddpi`. La ecuación, común a todos los métodos, es:
+
+$$sr_i=\beta_0+\beta_1pop15_i+\beta_2pop75_i+\beta_3dpi_i+\beta_4ddpi_i+\varepsilon_i.$$
+
+Para mostrar una segunda estrategia de evaluación haremos una **partición fija** entrenamiento (80 %) / prueba (20 %). Con solo 50 países, los resultados son orientativos; un estudio definitivo requeriría sensibilidad a la partición o validación repetida.
+
+```{r s5b-lifecycle-datos, echo=TRUE}
+data("LifeCycleSavings", package = "datasets")
+formula_ahorro <- sr ~ pop15 + pop75 + dpi + ddpi
+print(head(LifeCycleSavings, 6))
+print(summary(LifeCycleSavings))
+
+set.seed(20261123)                     # mismo sorteo en cada ejecución
+indices_train <- sample(seq_len(nrow(LifeCycleSavings)),
+                        size = floor(0.8 * nrow(LifeCycleSavings)))
+train_ahorro <- LifeCycleSavings[indices_train, , drop = FALSE]
+test_ahorro <- LifeCycleSavings[-indices_train, , drop = FALSE]
+cat("Entrenamiento:", nrow(train_ahorro),
+    " Prueba:", nrow(test_ahorro), "\n")
+```
+
+**Explicación:** `sample()` sortea índices sin repetición; `[-indices_train, ]` toma las filas restantes. La semilla fija facilita la corrección del ejercicio, pero no mejora automáticamente la validez externa del estudio.
+
+```{r s5b-lifecycle-ajustar, echo=TRUE}
+modelos_ahorro <- ajustar_cuatro(train_ahorro, formula_ahorro)
+print(round(sapply(modelos_ahorro, coef), 4))
+
+# Ninguna observación del test se utilizó para estimar estos coeficientes.
+tabla_ahorro <- do.call(rbind, lapply(names(modelos_ahorro), function(nombre) {
+  p <- predecir_lineal(modelos_ahorro[[nombre]], formula_ahorro, test_ahorro)
+  m <- metricas(test_ahorro$sr, p)
+  data.frame(Metodo = nombre, MAE = unname(m["MAE"]),
+             RMSE = unname(m["RMSE"]))
+}))
+print(tabla_ahorro)
+```
+
+**Interpretación:** aquí MAE y RMSE sí se calculan sobre filas no usadas al estimar. Compara magnitudes en unidades de `sr`; si un procedimiento tiene menor MAE pero mayor RMSE, significa que los criterios ponderan de manera diferente los errores grandes. Evita considerar concluyentes diez observaciones de prueba.
+
+## 7. Extensión optativa: variables categóricas
+
+El PDF original también contiene `PlantGrowth` y otros conjuntos categóricos. Para no dispersar el eje de la sesión, propongo estudiar esto como actividad de profundización: la fórmula `weight ~ group` genera indicadores para grupos con una categoría de referencia, tanto para `lm()` como para `rfit()`.
+
+```{r s5b-categorica-opcional, eval=FALSE, echo=TRUE}
+# NO se ejecuta al compilar; actividad para casa.
+# data("PlantGrowth", package = "datasets")
+# tabla_grupos <- table(PlantGrowth$group)
+# print(tabla_grupos)
+# print(model.matrix(weight ~ group, data = PlantGrowth)[1:8, ])
+# ajuste_cat_np <- Rfit::rfit(weight ~ group, data = PlantGrowth)
+# print(summary(ajuste_cat_np))
+```
+
+## 8. Ejercicios y reflexión final
+
+1. Escribe las cuatro funciones objetivo. Explica por qué «minimizar residuos» no es una descripción suficiente.
+2. Compara las pendientes de `Air.Flow` en los cuatro métodos. ¿Qué representa cada una?
+3. Compara MAE de entrenamiento y LOOCV. ¿Qué evaluación responde mejor al objetivo predictivo?
+4. En el experimento de contaminación, ¿qué método cambió menos sus predicciones? ¿Cambiarías la conclusión si modificáramos una explicativa en lugar de $Y$?
+5. En `LifeCycleSavings`, elige el modelo con menor MAE de prueba. Explica por qué no debes afirmar que es universalmente superior.
+6. Describe en cinco pasos los algoritmos de LAD, M de Huber y NP, sin copiar el código.
+
+**Conclusión.** El mejor método depende del propósito: ajuste de media, mediana, robustez, inferencia, distribución del error y comportamiento predictivo fuera de muestra. No hay un ganador automático para todos los problemas.
+
+---
+
+### Bibliografía y documentación
+
+- Birkes, D. y Dodge, Y. (1993). *Alternative Methods of Regression*. Wiley. Capítulo 6, pp. 111–140 (material original del curso).
+- Jaeckel, L. A. (1972). Estimating regression coefficients by minimizing the dispersion of residuals. *Annals of Mathematical Statistics*, 43, 1449–1458.
+- `Rfit::rfit`: https://search.r-project.org/CRAN/refmans/Rfit/help/rfit.html
+- `quantreg::rq`: https://search.r-project.org/CRAN/refmans/quantreg/html/rq.html
+- `MASS::rlm`: https://search.r-project.org/CRAN/refmans/MASS/html/rlm.html
+
+**Al entregar tu reporte:** incluye (i) ecuaciones ajustadas, (ii) código comentado, (iii) dos tablas de resultados, (iv) interpretación de los cuatro procedimientos, (v) limitaciones.
